@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2338bdf8'><path d='M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm1 14.5h-2v-5h2zm0-7h-2V7h2z'/></svg>" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script>
+      // iOS Safari zooms the page when a form field under 16px is tapped.
+      // maximum-scale=1 stops that auto-zoom on iOS, where pinch-zoom still
+      // works (iOS ignores it for pinch). Not applied on Android, where it
+      // would block pinch-zoom and there is no focus zoom to prevent.
+      (function () {
+        var ua = navigator.userAgent;
+        var isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+        if (isIOS) {
+          document.querySelector('meta[name="viewport"]').setAttribute(
+            "content", "width=device-width, initial-scale=1.0, maximum-scale=1, viewport-fit=cover"
+          );
+        }
+      })();
+    </script>
+    <title>PMS AI — AI-Powered Parking Management System</title>
+    <!-- Installable on Android / iOS home screens -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="PMS AI" />
+    <meta name="format-detection" content="telephone=no" />
+    <!-- Google Fonts -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        darkMode: 'class',
+        theme: {
+          extend: {
+            colors: {
+              brand: {
+                cyan: '#38bdf8',
+                blue: '#0284c7',
+                dark: '#080d1a',
+                card: '#121c2f'
+              }
+            }
+          }
+        }
+      }
+    </script>
+    <script type="module" crossorigin src="/assets/index-_mcG4eb7.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-C2HXWNwm.css">
+  </head>
+  <body>
+    <div id="root"></div>
+  </body>
+</html>
