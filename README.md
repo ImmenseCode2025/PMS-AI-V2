@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # PMS AI — AI-Powered Parking Management System
 **Document Owner & Author**: Immense Code — AJCL (Pvt.) Limited  
 **Version**: 1.0.0 (Production Release)  
@@ -118,3 +119,7 @@ npm run dev -- --host 127.0.0.1 --port 5173
 - **Traffic Analyst**: `analyst` / `analyst123`
 - **Compliance Auditor**: `auditor` / `auditor123`
 *(Note: You can also switch roles on the fly using the Role selector in the top navbar)*
+=======
+# PMS-AI-V2
+PMS AI V2
+>>>>>>> 3d4d2d94856e80befc597c47488bf5238fa9fa0b
