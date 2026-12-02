@@ -1,0 +1,20 @@
+# Pinned runtime dependencies (ISO 27001 A.8.8 / A.8.32: known, reviewed versions).
+# Upgrade deliberately: bump a version, run `pip-audit -r requirements.txt` and the QA
+# smoke tests, then record the change.
+fastapi==0.162.0
+starlette==1.3.1
+uvicorn==0.52.1
+pydantic==2.14.1
+python-multipart==0.0.32
+SQLAlchemy==2.0.51
+PyMySQL==1.2.4
+cryptography==50.0.2
+PyJWT==2.15.1
+qrcode==8.2  # MFA enrolment QR codes (SVG, no Pillow needed)
+httpx==0.28.1
+numpy==2.4.6
+opencv-python==4.10.0.84
+ultralytics==8.4.115
+# torch is installed with the CUDA build matching the server GPU, e.g.:
+#   pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+tzdata>=2024.1  # IANA time zones for zoneinfo on Windows

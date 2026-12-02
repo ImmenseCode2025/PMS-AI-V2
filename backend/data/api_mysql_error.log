@@ -1,0 +1,18 @@
+INFO:     Will watch for changes in these directories: ['D:\\PMS AI V2\\backend']
+INFO:     Uvicorn running on http://127.0.0.1:9000 (Press CTRL+C to quit)
+INFO:     Started reloader process [22748] using StatReload
+INFO:     Started server process [27328]
+INFO:     Waiting for application startup.
+2026-11-12 17:55:24,600 - pms_ai_main - INFO - Initializing database tables...
+2026-11-12 17:55:24,717 - pms_mysql_service - INFO - Successfully synchronized 3 sites from pms.parking_site
+INFO:     Application startup complete.
+WARNING:  StatReload detected changes in 'app\ai_engine\counting_rules.py'. Reloading...
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [27328]
+INFO:     Started server process [23648]
+INFO:     Waiting for application startup.
+2026-11-12 18:07:35,987 - pms_ai_main - INFO - Initializing database tables...
+2026-11-12 18:07:36,178 - pms_mysql_service - INFO - Successfully synchronized 3 sites from pms.parking_site
+INFO:     Application startup complete.

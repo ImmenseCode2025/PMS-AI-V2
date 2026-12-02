@@ -1,0 +1,18 @@
+INFO:     Started server process [43812]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:9001 (Press CTRL+C to quit)
+2026-11-12 17:55:50,595 - ai_detector - INFO - Loading YOLO model: yolov8n.pt
+2026-11-12 17:55:50,683 - ai_detector - INFO - YOLO model loaded successfully.
+2026-11-12 17:55:50,690 - camera_worker - INFO - CameraWorker CAM-KHI-001 started.
+2026-11-12 17:55:50,692 - camera_worker - INFO - CameraWorker CAM-KHI-001 config updated to version 3 (1 lines, 1 regions)
+2026-11-12 17:55:50,711 - ai_detector - INFO - Loading YOLO model: yolov8n.pt
+2026-11-12 17:55:50,738 - ai_detector - INFO - YOLO model loaded successfully.
+2026-11-12 17:55:50,789 - camera_worker - INFO - CameraWorker CAM-KHI-002 started.
+2026-11-12 17:55:50,790 - camera_worker - INFO - CameraWorker CAM-KHI-002 config updated to version 2 (1 lines, 1 regions)
+2026-11-12 17:56:21,785 - ticket_service - INFO - Generated AI Ticket: AI7S30Y26169617 for Site #30 (Vehicle: None)
+2026-11-12 17:56:24,234 - ticket_service - INFO - Generated AI Ticket: AI7S30Y26169618 for Site #30 (Vehicle: None)
+2026-11-12 17:58:28,617 - ticket_service - INFO - Generated AI Ticket: AI7S30Y26169619 for Site #30 (Vehicle: None)
+2026-11-12 17:59:50,760 - ticket_service - INFO - Generated AI Ticket: AI7S30Y26169620 for Site #30 (Vehicle: None)
+2026-11-12 17:59:55,625 - ticket_service - INFO - Generated AI Ticket: AI7S30Y26169621 for Site #30 (Vehicle: None)
+2026-11-12 17:59:59,502 - ticket_service - INFO - Generated AI Ticket: AI7S30Y26169622 for Site #30 (Vehicle: None)
