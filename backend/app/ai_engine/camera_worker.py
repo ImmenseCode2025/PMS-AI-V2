@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Callable, Dict, List, Optional
 import numpy as np
 
-from ..config import SNAPSHOTS_DIR
+from ..config import SNAPSHOTS_DIR, settings
 from .counting_rules import point_in_polygon
 from .detector import VehicleDetector
 from .synthetic_stream import SyntheticCCTVStream
@@ -291,7 +291,7 @@ class CameraWorker:
         cap = None
         is_rtsp = self.source_type == "RTSP" and self.stream_url.startswith("rtsp://")
         
-        frame_interval = 1.0 / 15.0 # target 15 FPS
+        frame_interval = 1.0 / settings.AI_MAX_FPS
         fps_calc_time = time.time()
         fps_frames = 0
 
@@ -632,9 +632,12 @@ class CameraWorker:
 
         return frame
 
-    def get_latest_frame_jpeg(self, raw: bool = False) -> Optional[bytes]:
-        """JPEG of the newest frame (annotated unless ``raw``), encoded at most once per frame."""
-        key = "raw" if raw else "annotated"
+    def get_latest_frame_jpeg(self, raw: bool = False, stream: bool = False) -> Optional[bytes]:
+        """JPEG of the newest frame (annotated unless ``raw``), encoded at most once per frame.
+
+        ``stream`` makes the smaller live-feed version (STREAM_MAX_WIDTH / STREAM_JPEG_QUALITY).
+        """
+        key = ("raw" if raw else "annotated") + ("-stream" if stream else "")
         with self.lock:
             seq = self.frame_seq
             frame = self.latest_raw_frame
@@ -653,6 +656,13 @@ class CameraWorker:
                 image, quality = frame, RAW_JPEG_QUALITY
             else:
                 image, quality = self._render_overlays(frame.copy(), tracks), PREVIEW_JPEG_QUALITY
+            if stream:
+                quality = min(quality, settings.STREAM_JPEG_QUALITY)
+                height, width = image.shape[:2]
+                if width > settings.STREAM_MAX_WIDTH:
+                    scale = settings.STREAM_MAX_WIDTH / width
+                    image = cv2.resize(image, (settings.STREAM_MAX_WIDTH, max(1, int(height * scale))),
+                                       interpolation=cv2.INTER_AREA)
             ok, jpeg = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
             if not ok:
                 return None

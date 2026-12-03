@@ -3,6 +3,8 @@ import threading
 import numpy as np
 from typing import List, Dict
 
+from ..config import settings
+
 logger = logging.getLogger("ai_detector")
 
 # COCO vehicle class mappings
@@ -29,10 +31,18 @@ def _get_shared_model(model_name: str):
             return _shared_models[model_name], _model_locks[model_name]
         model = None
         try:
+            import torch
             from ultralytics import YOLO
+            # Leave CPU for the API, MySQL and the web server (torch defaults to every core).
+            torch.set_num_threads(settings.AI_TORCH_THREADS)
             logger.info(f"Loading YOLO model: {model_name}")
             model = YOLO(model_name)
-            logger.info("YOLO model loaded successfully.")
+            device = settings.AI_DEVICE or ("cuda:0" if torch.cuda.is_available() else "cpu")
+            logger.info("YOLO model loaded. Device: %s, CPU threads: %s, max FPS per camera: %s",
+                        device, settings.AI_TORCH_THREADS, settings.AI_MAX_FPS)
+            if device == "cpu":
+                logger.warning("YOLO is running on the CPU. With several cameras this can slow the whole "
+                               "server; lower AI_MAX_FPS or use a GPU with a CUDA build of PyTorch.")
         except Exception as e:
             logger.warning(f"Could not initialize Ultralytics YOLO ({e}). Using integrated CV detection mode.")
         _shared_models[model_name] = model
@@ -68,6 +78,7 @@ class VehicleDetector:
                     conf=self.conf_thresh,
                     classes=list(VEHICLE_CLASS_MAP),
                     verbose=False,
+                    **({"device": settings.AI_DEVICE} if settings.AI_DEVICE else {}),
                 )
             for r in results:
                 boxes = r.boxes

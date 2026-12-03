@@ -166,6 +166,22 @@ class Settings:
     
     # Video simulation / worker settings
     WORKER_SIMULATION_FPS: int = 15
+
+    # AI load limits. YOLO runs on every processed frame of every camera, so on a CPU-only
+    # server these decide how much CPU is left for the API, MySQL and the web server.
+    # AI_DEVICE: blank = auto (GPU if PyTorch sees one), "cpu", or a GPU index such as "0".
+    AI_DEVICE: str = os.getenv("AI_DEVICE", "").strip()
+    # CPU threads PyTorch may use for inference (default: half the logical CPUs).
+    AI_TORCH_THREADS: int = max(1, int(os.getenv("AI_TORCH_THREADS", "0") or 0) or (os.cpu_count() or 2) // 2)
+    # Frames per second each camera is analysed and streamed at (1-30).
+    AI_MAX_FPS: float = min(30.0, max(1.0, float(os.getenv("AI_MAX_FPS", "15") or 15)))
+
+    # Live feed (MJPEG) bandwidth. Every open camera tile is a separate stream to every viewer,
+    # so these decide how much of the server's upload bandwidth the feeds use. They do not
+    # affect AI analysis, evidence snapshots or AI Studio frames.
+    STREAM_MAX_FPS: float = min(30.0, max(1.0, float(os.getenv("STREAM_MAX_FPS", "8") or 8)))
+    STREAM_MAX_WIDTH: int = max(320, int(os.getenv("STREAM_MAX_WIDTH", "960") or 960))
+    STREAM_JPEG_QUALITY: int = min(95, max(30, int(os.getenv("STREAM_JPEG_QUALITY", "65") or 65)))
     ALERT_CAMERA_OFFLINE_THRESHOLD_SEC: int = 30
 
 settings = Settings()

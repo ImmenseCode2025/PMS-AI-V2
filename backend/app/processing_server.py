@@ -35,7 +35,8 @@ stop_bootstrap = threading.Event()
 db_tasks = ThreadPoolExecutor(max_workers=1, thread_name_prefix="camera-db")
 _last_health_status: dict = {}
 
-MJPEG_MAX_FPS = 15
+# Live feeds never go faster than the AI produces frames, nor than STREAM_MAX_FPS.
+MJPEG_MAX_FPS = min(settings.STREAM_MAX_FPS, settings.AI_MAX_FPS)
 
 
 PLATE_FIELDS = ("vehicle_registration", "license_plate")
@@ -493,7 +494,7 @@ async def _mjpeg_frames(camera_id: int, raw: bool = False):
         started = time.monotonic()
         if worker.frame_seq != last_seq:
             last_seq = worker.frame_seq
-            frame = await asyncio.to_thread(worker.get_latest_frame_jpeg, raw)
+            frame = await asyncio.to_thread(worker.get_latest_frame_jpeg, raw, True)
             if frame:
                 yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + frame + b"\r\n"
         await asyncio.sleep(max(0.01, min_interval - (time.monotonic() - started)))

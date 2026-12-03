@@ -3,12 +3,14 @@ import contextlib
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from .config import settings
 from .security import SecurityMiddleware, retention_loop
-from .database import SessionLocal
+from .database import SessionLocal, held_connections_report
 from .db_migrations import run_migrations
 from .seed_data import seed_database
 from .services.pms_mysql_service import sync_pms_sites_to_local_db
@@ -84,6 +86,15 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 app.add_middleware(SecurityMiddleware)
+
+
+@app.exception_handler(PoolTimeoutError)
+async def _db_pool_exhausted(request: Request, exc: PoolTimeoutError):
+    # Every database connection is in use. Log who holds them (the cause), not just this
+    # request (a victim), and answer quickly so the browser can retry on its next poll.
+    logger.error("Database pool exhausted on %s %s. Holders:\n%s",
+                 request.method, request.url.path, held_connections_report())
+    return JSONResponse(status_code=503, content={"detail": "The server is busy. Please try again in a moment."})
 
 # Snapshot evidence is served only with a valid media token (see routers/media.py).
 app.include_router(media.router)

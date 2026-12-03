@@ -6,6 +6,8 @@ from starlette.requests import Request
 from .config import settings
 
 client_ip_var: ContextVar[str] = ContextVar("client_ip", default="127.0.0.1")
+# "GET /api/v1/tickets" for the request being handled; "background" outside requests.
+request_label_var: ContextVar[str] = ContextVar("request_label", default="background")
 
 
 def resolve_client_ip(request: Request) -> str:

@@ -8,7 +8,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 
 from .config import SNAPSHOTS_DIR, settings
-from .request_context import client_ip_var, resolve_client_ip
+from .request_context import client_ip_var, request_label_var, resolve_client_ip
 
 logger = logging.getLogger("security")
 
@@ -20,12 +20,18 @@ class SecurityMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next):
         token = client_ip_var.set(resolve_client_ip(request))
+        label_token = request_label_var.set(f"{request.method} {request.url.path}"[:120])
+        started = time.perf_counter()
         try:
             response = await call_next(request)
         finally:
             client_ip_var.reset(token)
+            request_label_var.reset(label_token)
 
         headers = response.headers
+        # Time spent inside the API (excludes the proxy and the network), shown in the
+        # browser's DevTools > Network > Timing. Separates slow code from a slow proxy hop.
+        headers["Server-Timing"] = f"app;dur={(time.perf_counter() - started) * 1000:.1f}"
         headers.setdefault("X-Content-Type-Options", "nosniff")
         headers.setdefault("X-Frame-Options", "DENY")
         headers.setdefault("Referrer-Policy", "no-referrer")
