@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Car,
   Maximize2,
@@ -8,6 +8,18 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { getMonitoringSummary, getCameras, getSites, CAMERA_BASE, mediaUrl } from "../api";
+
+// True while this browser tab is visible. Live feeds and polling stop in hidden tabs, which
+// otherwise keep downloading video and use the server's upload bandwidth for nobody.
+function usePageVisible() {
+  const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
+  useEffect(() => {
+    const onChange = () => setVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
+  }, []);
+  return visible;
+}
 
 export default function LiveMonitoringView({
   sites: propSites = [],
@@ -24,6 +36,7 @@ export default function LiveMonitoringView({
   const [spotlightCamId, setSpotlightCamId] = useState(null);
   const [hideOverlays, setHideOverlays] = useState({});
   const [showMetrics, setShowMetrics] = useState(false);
+  const pageVisible = usePageVisible();
 
   const isLight = currentTheme === "light";
 
@@ -41,7 +54,12 @@ export default function LiveMonitoringView({
   const activeSiteId = selectedSiteId ? Number(selectedSiteId) : null;
   const currentSite = sitesList.find(s => s.id === activeSiteId) || null;
 
+  // One poll at a time: when the server is slow, overlapping polls pile up and make it slower.
+  const pollInFlight = useRef(false);
+
   const fetchSummary = async () => {
+    if (pollInFlight.current) return;
+    pollInFlight.current = true;
     try {
       const data = await getMonitoringSummary(activeSiteId);
       setSummary(data);
@@ -50,15 +68,17 @@ export default function LiveMonitoringView({
     } catch (err) {
       console.error("Failed to load monitoring summary", err);
     } finally {
+      pollInFlight.current = false;
       setLoading(false);
     }
   };
 
   useEffect(() => {
+    if (!pageVisible) return undefined;
     fetchSummary();
     const interval = setInterval(fetchSummary, 3000);
     return () => clearInterval(interval);
-  }, [selectedSiteId]);
+  }, [selectedSiteId, pageVisible]);
 
   const toggleOverlay = camId => {
     setHideOverlays(prev => ({ ...prev, [camId]: !prev[camId] }));
@@ -284,9 +304,11 @@ export default function LiveMonitoringView({
             )}`}
           >
             {displayedCameras.map(cam => {
-              const streamSrc = hideOverlays[cam.id]
-                ? mediaUrl(`${CAMERA_BASE}/stream/${cam.id}/raw_frame?t=${Date.now()}`)
-                : mediaUrl(`${CAMERA_BASE}/stream/${cam.id}`);
+              const streamSrc = !pageVisible
+                ? undefined
+                : hideOverlays[cam.id]
+                  ? mediaUrl(`${CAMERA_BASE}/stream/${cam.id}/raw_frame?t=${Date.now()}`)
+                  : mediaUrl(`${CAMERA_BASE}/stream/${cam.id}`);
 
               const camSite = sitesList.find(s => s.id === cam.site_id);
 
@@ -403,14 +425,17 @@ export default function LiveMonitoringView({
                         </tbody>
                       </table>
                     </div>
-                    <img
-                      src={streamSrc}
-                      alt={cam.name}
-                      className="w-full h-full object-contain"
-                      onError={e => {
-                        e.target.style.display = "none";
-                      }}
-                    />
+                    {/* Unmounted while the tab is hidden: that closes the MJPEG connection. */}
+                    {streamSrc && (
+                      <img
+                        src={streamSrc}
+                        alt={cam.name}
+                        className="w-full h-full object-contain"
+                        onError={e => {
+                          e.target.style.display = "none";
+                        }}
+                      />
+                    )}
 
                     {/* Camera Offline Warning */}
                     {cam.stream_status !== "Online" && (

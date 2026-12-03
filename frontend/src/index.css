@@ -546,3 +546,8 @@ button, a, select, label, [role="button"] {
     border-radius: 14px;
   }
 }
+
+/* Tailwind goes last so it overrides the rules above, as the CDN's runtime <style> did. */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;

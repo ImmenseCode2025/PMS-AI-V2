@@ -181,8 +181,11 @@ export default function App() {
     setAlertCount(0);
   };
 
-  // Load sites and active alerts
+  // Load sites and active alerts (one poll at a time, so a slow server doesn't get a pile-up).
+  const globalPollInFlight = React.useRef(false);
   const loadGlobalState = async () => {
+    if (globalPollInFlight.current) return;
+    globalPollInFlight.current = true;
     try {
       const [sitesData, alertsData] = await Promise.all([
         getSites().catch(() => []),
@@ -192,6 +195,8 @@ export default function App() {
       setAlertCount(alertsData.length);
     } catch (e) {
       console.error("Failed to load initial data", e);
+    } finally {
+      globalPollInFlight.current = false;
     }
   };
 

@@ -17,10 +17,9 @@ function originOf(url) {
 // not get this policy. frame-ancestors / report-uri are ignored in a <meta>
 // CSP; nginx sends those (see deploy/nginx/parkai.conf).
 //
-// - script-src: own bundle, /ios-viewport.js, /tailwind-config.js and the
-//   Tailwind Play CDN (index.html loads it; it needs no eval).
-// - style-src 'unsafe-inline': the Tailwind CDN injects <style> at runtime and
-//   several views render <style> blocks (keyframes).
+// - script-src: own bundle and /ios-viewport.js. Tailwind is compiled at build
+//   time (tailwind.config.js), so no third-party script is loaded.
+// - style-src 'unsafe-inline': several views render <style> blocks (keyframes).
 // - img/media/connect: the API (snapshots) and camera/AI service (MJPEG
 //   /stream/, WebSocket /ws) origins from VITE_API_BASE / VITE_CAMERA_AI_BASE.
 function buildCsp(env) {
@@ -32,7 +31,7 @@ function buildCsp(env) {
 
   const directives = {
     'default-src': ["'self'"],
-    'script-src': join("'self'", 'https://cdn.tailwindcss.com'),
+    'script-src': ["'self'"],
     'style-src': join("'self'", "'unsafe-inline'", 'https://fonts.googleapis.com'),
     'font-src': join("'self'", 'data:', 'https://fonts.gstatic.com'),
     'img-src': join("'self'", 'data:', 'blob:', httpOrigins),
