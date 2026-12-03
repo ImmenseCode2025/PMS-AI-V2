@@ -1,24 +1,25 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, lazy, Suspense } from "react";
 import Navbar from "./components/Navbar";
 import Sidebar from "./components/Sidebar";
 import MobileNav from "./components/MobileNav";
 import CommandPalette from "./components/CommandPalette";
 import SystemHelpModal from "./components/SystemHelpModal";
-
-import LiveMonitoringView from "./views/LiveMonitoringView";
-import AIConfigStudioView from "./views/AIConfigStudioView";
-import ParkingTicketsView from "./views/ParkingTicketsView";
-import AnalyticsReportsView from "./views/AnalyticsReportsView";
-import CustomReportsView from "./views/CustomReportsView";
-import CamerasView from "./views/CamerasView";
-import SitesView from "./views/SitesView";
-import AlertsView from "./views/AlertsView";
-import SettingsView from "./views/SettingsView";
 import LoginView from "./views/LoginView";
 import ChangePasswordView from "./views/ChangePasswordView";
 import { MfaChallengeView, MfaSetupView } from "./views/MfaViews";
 
 import { getSites, getAlerts, getCurrentUser, login, logout, startMediaTokenRefresh, stopMediaTokenRefresh } from "./api";
+
+// Tab views load on first use, so the sign-in screens don't wait for charts, reports, etc.
+const LiveMonitoringView = lazy(() => import("./views/LiveMonitoringView"));
+const AIConfigStudioView = lazy(() => import("./views/AIConfigStudioView"));
+const ParkingTicketsView = lazy(() => import("./views/ParkingTicketsView"));
+const AnalyticsReportsView = lazy(() => import("./views/AnalyticsReportsView"));
+const CustomReportsView = lazy(() => import("./views/CustomReportsView"));
+const CamerasView = lazy(() => import("./views/CamerasView"));
+const SitesView = lazy(() => import("./views/SitesView"));
+const AlertsView = lazy(() => import("./views/AlertsView"));
+const SettingsView = lazy(() => import("./views/SettingsView"));
 
 export default function App() {
   // Start on Live Monitoring by default for standard operational view
@@ -270,6 +271,7 @@ export default function App() {
               : "p-3 sm:p-6 overflow-y-auto overflow-x-hidden"
           } transition-colors ${isLight ? "bg-[#f4faf6]" : ""}`}
         >
+          <Suspense fallback={<div className={`p-6 text-sm font-semibold ${isLight ? "text-slate-500" : "text-slate-400"}`}>Loading…</div>}>
           {activeTab === "monitoring" && (
             <LiveMonitoringView
               sites={sites}
@@ -330,6 +332,7 @@ export default function App() {
           {activeTab === "settings" && (
             <SettingsView currentTheme={theme} onThemeChange={handleThemeChange} currentUser={currentUser} />
           )}
+          </Suspense>
         </main>
       </div>
 

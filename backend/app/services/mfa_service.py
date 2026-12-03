@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import secrets
 import struct
 import time
@@ -102,6 +103,8 @@ def qr_svg(data: str) -> Optional[str]:
         import qrcode
         import qrcode.image.svg
     except ImportError:
+        logging.getLogger(__name__).warning(
+            "MFA QR code not generated: the 'qrcode' package is not installed (pip install -r requirements.txt)")
         return None
     img = qrcode.make(data, image_factory=qrcode.image.svg.SvgPathImage, box_size=8, border=4)  # 4-module quiet zone per QR spec
     buf = io.BytesIO()

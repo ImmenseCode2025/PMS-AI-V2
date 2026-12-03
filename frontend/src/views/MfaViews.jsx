@@ -213,7 +213,9 @@ export function MfaSetupView({ user, onDone, onLogout, currentTheme = "light" })
             {setup?.qr_svg ? (
               <img alt="QR code to add PMS AI to your authenticator app" className="block h-full w-full max-w-full object-contain" src={`data:image/svg+xml;utf8,${encodeURIComponent(setup.qr_svg)}`} />
             ) : (
-              <span className="text-xs text-[#64748b]">{error ? "Unavailable" : "Generating QR code…"}</span>
+              <span className="px-4 text-center text-xs text-[#64748b]">
+                {error ? "Unavailable" : setup ? "QR code unavailable. Enter the key below in your authenticator app instead." : "Generating QR code…"}
+              </span>
             )}
           </div>
           {setup && (
