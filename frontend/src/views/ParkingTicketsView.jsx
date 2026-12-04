@@ -146,7 +146,8 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
     }).format(d);
   };
 
-  const discrepanciesCount = reconciliation?.discrepancies?.length || 0;
+  // The API lists at most a few hundred discrepancies; discrepancy_count is the true total.
+  const discrepanciesCount = reconciliation?.discrepancy_count ?? reconciliation?.discrepancies?.length ?? 0;
   const selectedSiteName = sites.find(site => Number(site.id) === Number(selectedSiteFilter))?.name;
   const exitTicketCount = filteredTickets.filter(ticket =>
     (ticket.ticket_type || (ticket.exit_time ? "Exit" : "Entrance")).toLowerCase() === "exit"
@@ -436,7 +437,7 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
               <div className="bg-white dark:bg-slate-950 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
                 <p className="text-[10px] text-slate-500 uppercase font-bold">Discrepancies</p>
                 <p className="text-base font-bold font-mono text-rose-600">
-                  {reconciliation.discrepancies?.length || 0}
+                  {discrepanciesCount}
                 </p>
               </div>
             </div>
@@ -453,6 +454,11 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
                   • {d.message}
                 </p>
               ))}
+              {discrepanciesCount > reconciliation.discrepancies.length && (
+                <p className="text-[11px] pl-5 italic opacity-80">
+                  Showing the first {reconciliation.discrepancies.length} of {discrepanciesCount} discrepancies.
+                </p>
+              )}
             </div>
           )}
         </div>

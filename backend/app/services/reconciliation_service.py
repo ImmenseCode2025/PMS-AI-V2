@@ -1,4 +1,5 @@
 import logging
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import timedelta
 from typing import Dict, Iterable, List, Optional
@@ -11,6 +12,27 @@ from ..models.vehicle_event import VehicleEvent
 logger = logging.getLogger("reconciliation_service")
 
 MATCH_WINDOW = timedelta(minutes=10)
+# The response lists at most this many discrepancies; the counts always cover all of them.
+# Sending every one (tens of thousands, several MB) made the Parking Tickets page hang.
+MAX_LISTED_DISCREPANCIES = 200
+
+
+class _TimeIndex:
+    """Items sorted by time, so the +/- MATCH_WINDOW candidates are found by bisection
+    instead of scanning every item for every lookup."""
+
+    def __init__(self, items, time_of):
+        # The original position breaks ties, so results match a first-come linear scan exactly.
+        ordered = sorted(enumerate(items), key=lambda pair: time_of(pair[1]))
+        self.items = [item for _, item in ordered]
+        self.order = [position for position, _ in ordered]
+        self.times = [time_of(item) for item in self.items]
+
+    def within(self, moment):
+        lo = bisect_left(self.times, moment - MATCH_WINDOW)
+        hi = bisect_right(self.times, moment + MATCH_WINDOW)
+        for i in range(lo, hi):
+            yield self.order[i], self.items[i]
 
 
 def run_ticket_reconciliation(
@@ -38,39 +60,50 @@ def run_ticket_reconciliation(
         ticket_query = ticket_query.filter(ParkingTicket.site_id.in_(scope))
     tickets: List[ParkingTicket] = ticket_query.order_by(ParkingTicket.entry_time.asc()).all()
 
-    event_query = db.query(VehicleEvent).filter(VehicleEvent.negated_at.is_(None))
+    # Events are by far the larger table: read only the columns matching needs, as plain
+    # rows rather than full ORM objects. New links are written afterwards in one bulk update.
+    event_query = db.query(
+        VehicleEvent.id, VehicleEvent.site_id, VehicleEvent.camera_id, VehicleEvent.ticket_id,
+        VehicleEvent.timestamp, VehicleEvent.direction, VehicleEvent.snapshot_url,
+        VehicleEvent.event_code, VehicleEvent.vehicle_class,
+    ).filter(VehicleEvent.negated_at.is_(None))
     if site_id:
         event_query = event_query.filter(VehicleEvent.site_id == site_id)
     if scope is not None:
         event_query = event_query.filter(VehicleEvent.site_id.in_(scope))
-    events: List[VehicleEvent] = event_query.all()
+    events = event_query.all()
 
     ticket_ids = {t.id for t in tickets}
-    events_by_site: Dict[int, List[VehicleEvent]] = defaultdict(list)
-    linked_event: Dict[int, VehicleEvent] = {}
+    events_by_site: Dict[int, list] = defaultdict(list)
+    linked_event: Dict[int, object] = {}
     for evt in events:
-        events_by_site[evt.site_id].append(evt)
+        if evt.timestamp is not None:
+            events_by_site[evt.site_id].append(evt)
         if evt.ticket_id in ticket_ids and evt.ticket_id not in linked_event:
             linked_event[evt.ticket_id] = evt
 
     used_events = {evt.id for evt in linked_event.values()}
-    pairs: Dict[int, VehicleEvent] = dict(linked_event)
+    pairs: Dict[int, object] = dict(linked_event)
+    event_index = {site: _TimeIndex(rows, lambda e: e.timestamp) for site, rows in events_by_site.items()}
 
     # Pass 1: ticket -> closest free event at the same site (and entry camera, when known).
     for ticket in tickets:
         if ticket.id in pairs or ticket.entry_time is None:
             continue
-        best, best_gap = None, None
-        for evt in events_by_site.get(ticket.site_id, []):
-            if evt.id in used_events or evt.timestamp is None:
+        index = event_index.get(ticket.site_id)
+        if index is None:
+            continue
+        best, best_key = None, None
+        for position, evt in index.within(ticket.entry_time):
+            if evt.id in used_events:
                 continue
             if evt.ticket_id is not None and evt.ticket_id != ticket.id:
                 continue
             if ticket.entry_camera_id and evt.camera_id != ticket.entry_camera_id:
                 continue
-            gap = abs(evt.timestamp - ticket.entry_time)
-            if gap <= MATCH_WINDOW and (best_gap is None or gap < best_gap):
-                best, best_gap = evt, gap
+            key = (abs(evt.timestamp - ticket.entry_time), position)
+            if best_key is None or key < best_key:
+                best, best_key = evt, key
         if best is not None:
             pairs[ticket.id] = best
             used_events.add(best.id)
@@ -80,20 +113,25 @@ def run_ticket_reconciliation(
     for ticket in tickets:
         if ticket.id not in pairs and ticket.entry_time is not None:
             unmatched_tickets_by_site[ticket.site_id].append(ticket)
+    ticket_index = {
+        site: _TimeIndex(rows, lambda t: t.entry_time) for site, rows in unmatched_tickets_by_site.items()
+    }
 
-    orphan_events: List[VehicleEvent] = []
+    orphan_events = []
     for evt in sorted(events, key=lambda e: e.timestamp or e.id):
         if evt.id in used_events or evt.ticket_id is not None or evt.timestamp is None:
             continue
         if (evt.direction or "").lower() != "forward":
             continue
-        best, best_gap = None, None
-        for ticket in unmatched_tickets_by_site.get(evt.site_id, []):
-            if ticket.id in pairs:
-                continue
-            gap = abs(evt.timestamp - ticket.entry_time)
-            if gap <= MATCH_WINDOW and (best_gap is None or gap < best_gap):
-                best, best_gap = ticket, gap
+        best, best_key = None, None
+        index = ticket_index.get(evt.site_id)
+        if index is not None:
+            for position, ticket in index.within(evt.timestamp):
+                if ticket.id in pairs:
+                    continue
+                key = (abs(evt.timestamp - ticket.entry_time), position)
+                if best_key is None or key < best_key:
+                    best, best_key = ticket, key
         if best is not None:
             pairs[best.id] = evt
             used_events.add(evt.id)
@@ -105,9 +143,16 @@ def run_ticket_reconciliation(
         "matched": 0,
         "unmatched": 0,
         "review_required": 0,
+        "discrepancy_count": 0,
         "discrepancies": [],
     }
 
+    def add_discrepancy(item: Dict) -> None:
+        stats["discrepancy_count"] += 1
+        if len(stats["discrepancies"]) < MAX_LISTED_DISCREPANCIES:
+            stats["discrepancies"].append(item)
+
+    events_to_link: Dict[int, int] = {}
     for ticket in tickets:
         evt = pairs.get(ticket.id)
         if evt is not None:
@@ -119,10 +164,10 @@ def run_ticket_reconciliation(
                 if evt.snapshot_url and not ticket.snapshot_url:
                     ticket.snapshot_url = evt.snapshot_url
                 if evt.ticket_id is None:
-                    evt.ticket_id = ticket.id
+                    events_to_link[evt.id] = ticket.id
         else:
             stats["review_required"] += 1
-            stats["discrepancies"].append({
+            add_discrepancy({
                 "ticket_number": ticket.ticket_number,
                 "type": "ticket_without_event",
                 "message": f"Ticket {ticket.ticket_number} recorded in PMS without verified AI camera vehicle crossing.",
@@ -134,13 +179,17 @@ def run_ticket_reconciliation(
 
     for evt in orphan_events:
         stats["unmatched"] += 1
-        stats["discrepancies"].append({
+        add_discrepancy({
             "event_code": evt.event_code,
             "type": "event_without_ticket",
             "message": f"AI detected vehicle ({(evt.vehicle_class or 'vehicle').upper()}) entering at Camera #{evt.camera_id} with no matching ticket issued!",
         })
 
     if persist:
+        if events_to_link:
+            db.bulk_update_mappings(
+                VehicleEvent, [{"id": eid, "ticket_id": tid} for eid, tid in events_to_link.items()]
+            )
         db.commit()
     else:
         db.rollback()
