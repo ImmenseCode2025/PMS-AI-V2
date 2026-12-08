@@ -118,8 +118,11 @@ def run_ticket_reconciliation(
     }
 
     orphan_events = []
-    for evt in sorted(events, key=lambda e: e.timestamp or e.id):
-        if evt.id in used_events or evt.ticket_id is not None or evt.timestamp is None:
+    # Only timed events take part; sort datetime-against-datetime (never datetime-against-int,
+    # which would raise TypeError), with id as a stable tie-breaker.
+    timed_events = [evt for evt in events if evt.timestamp is not None]
+    for evt in sorted(timed_events, key=lambda e: (e.timestamp, e.id)):
+        if evt.id in used_events or evt.ticket_id is not None:
             continue
         if (evt.direction or "").lower() != "forward":
             continue

@@ -1,7 +1,23 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Check, Copy, Download, KeyRound, LogOut, ShieldCheck, Smartphone } from "lucide-react";
 import { mfaEnable, mfaSetup, verifyMfa } from "../api";
 import AuthCard, { AuthAlert, PrimaryButton, authStyles } from "../components/AuthCard";
+import qrcode from "../lib/qrcode-generator.js";
+
+// Draw the enrolment QR in the browser from the otpauth URI, so it works even when the
+// server could not generate one (e.g. the Python "qrcode" package is missing). Returns an
+// SVG string, or null if the URI is absent or encoding fails (the manual key still works).
+function buildQrSvg(otpauthUri) {
+  if (!otpauthUri) return null;
+  try {
+    const qr = qrcode(0, "M"); // auto version, ~15% error correction
+    qr.addData(otpauthUri);
+    qr.make();
+    return qr.createSvgTag({ cellSize: 6, margin: 4, scalable: true });
+  } catch {
+    return null;
+  }
+}
 
 // ISO 27001 A.8.5 - two-factor sign-in screens.
 
@@ -114,6 +130,12 @@ export function MfaSetupView({ user, onDone, onLogout, currentTheme = "light" })
   const [saved, setSaved] = useState(false);
   const started = useRef(false);
 
+  // Prefer a QR drawn in the browser from the otpauth URI; fall back to the server's SVG.
+  const qrSvg = useMemo(
+    () => buildQrSvg(setup?.otpauth_uri) || setup?.qr_svg || null,
+    [setup?.otpauth_uri, setup?.qr_svg]
+  );
+
   useEffect(() => {
     // Request the key once per screen (StrictMode mounts effects twice in development).
     if (started.current) return;
@@ -210,8 +232,8 @@ export function MfaSetupView({ user, onDone, onLogout, currentTheme = "light" })
         {/* QR + manual key */}
         <div className="min-w-0 space-y-4">
           <div className={`mx-auto flex aspect-square w-full max-w-[240px] items-center justify-center rounded-2xl border bg-white p-3 ${isLight ? "border-[#e2e8f0]" : "border-[#334155]"}`}>
-            {setup?.qr_svg ? (
-              <img alt="QR code to add PMS AI to your authenticator app" className="block h-full w-full max-w-full object-contain" src={`data:image/svg+xml;utf8,${encodeURIComponent(setup.qr_svg)}`} />
+            {qrSvg ? (
+              <img alt="QR code to add PMS AI to your authenticator app" className="block h-full w-full max-w-full object-contain" src={`data:image/svg+xml;utf8,${encodeURIComponent(qrSvg)}`} />
             ) : (
               <span className="px-4 text-center text-xs text-[#64748b]">
                 {error ? "Unavailable" : setup ? "QR code unavailable. Enter the key below in your authenticator app instead." : "Generating QR code…"}

@@ -38,6 +38,25 @@ def _site_scope_expression(model):
 # Must match the roles allowed on GET /audit-logs.
 AUDIT_LOG_ROLES = {"Super Admin", "Administrator", "Auditor"}
 
+# Roles allowed to use the report builder at all (mirrors the require_role lists below).
+REPORT_BUILDER_ROLES = ["Super Admin", "Administrator", "Site Manager", "Analyst", "Auditor", "Monitoring Operator"]
+
+# Per-table role gate for reports. Tables not listed are open to every REPORT_BUILDER_ROLES role
+# (site-scoped roles still see only their assigned sites' rows, enforced in run_custom_report).
+# The schema and query endpoints both read this map, so the UI never offers a table that would
+# then be refused on Generate (A.8.3 / least privilege, applied consistently).
+REPORT_TABLE_ROLES = {
+    "audit_logs": AUDIT_LOG_ROLES,
+}
+
+
+def allowed_report_tables(user: User) -> set:
+    """Report tables this user's role may query (and therefore see in the builder)."""
+    return {
+        key for key in CUSTOM_REPORTS
+        if key not in REPORT_TABLE_ROLES or user.role in REPORT_TABLE_ROLES[key]
+    }
+
 # A.8.11: personal-data columns masked for roles where should_mask_plates() is true.
 PLATE_FIELDS = {"vehicle_registration", "license_plate"}
 
@@ -107,9 +126,11 @@ def _resolve_column(column_key, columns, table_key, relation):
     return source, field, model
 
 
-def _custom_report_schema():
+def _custom_report_schema(allowed_tables=None):
     tables = []
     for key, (model, label, fields) in CUSTOM_REPORTS.items():
+        if allowed_tables is not None and key not in allowed_tables:
+            continue
         relations = []
         for relation_key, relation in CUSTOM_RELATIONS.get(key, {}).items():
             relations.append({
@@ -132,11 +153,13 @@ def _custom_report_schema():
 
 
 @router.get("/custom/schema")
-def get_custom_report_schema():
-    # This endpoint only returns the static, allowlisted field catalog. It does
-    # not read report data, so avoid a database-backed auth lookup here; the
-    # query and saved-format endpoints remain authenticated.
-    return _custom_report_schema()
+def get_custom_report_schema(
+    current_user: User = Depends(require_role(REPORT_BUILDER_ROLES))
+):
+    # The catalog is the list of tables the signed-in role may actually report on, so the
+    # builder only ever offers sources that Generate will accept (A.8.3). The field lists
+    # themselves stay allowlisted (no credentials, hashes, or raw AI geometry).
+    return _custom_report_schema(allowed_report_tables(current_user))
 
 
 @router.get("/custom/saved")
@@ -222,8 +245,10 @@ def run_custom_report(
     if table_key not in CUSTOM_REPORTS:
         raise HTTPException(status_code=400, detail="Choose a supported report table")
     related_key = payload.get("related_table") or ""
-    if "audit_logs" in (table_key, related_key) and current_user.role not in AUDIT_LOG_ROLES:
-        raise HTTPException(status_code=403, detail="Your role cannot report on audit logs")
+    allowed = allowed_report_tables(current_user)
+    for requested in (table_key, related_key):
+        if requested and requested in CUSTOM_REPORTS and requested not in allowed:
+            raise HTTPException(status_code=403, detail="Your role cannot report on this table")
     model, label, allowed_fields, relation, related_model, columns = _columns_for(table_key, related_key)
     fields = payload.get("columns")
     if not isinstance(fields, list) or not fields or len(fields) > len(columns) or any(not isinstance(key, str) for key in fields):
