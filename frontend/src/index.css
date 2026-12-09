@@ -366,6 +366,10 @@ body.theme-light {
 .theme-light h4.text-white,
 .theme-light p.text-white,
 .theme-light th.text-white,
+.theme-light h1.text-slate-100,
+.theme-light h2.text-slate-100,
+.theme-light h3.text-slate-100,
+.theme-light h4.text-slate-100,
 .theme-light span.text-slate-100 {
   color: #1e293b !important;
 }

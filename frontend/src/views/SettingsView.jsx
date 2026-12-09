@@ -17,6 +17,11 @@ import AccessRoleManagement from "../components/AccessRoleManagement";
 export default function SettingsView({ currentTheme = "dark", onThemeChange, currentUser }) {
   const [savedMessage, setSavedMessage] = useState(false);
   const [selectedTheme, setSelectedTheme] = useState(currentTheme);
+  const isLight = currentTheme === "light";
+  // Neutral surface for inactive controls, readable in whichever theme is applied.
+  const inactiveControl = isLight
+    ? "bg-slate-100 text-slate-600 hover:bg-slate-200"
+    : "bg-slate-800 text-slate-300 hover:bg-slate-700";
 
   // Settings form state
   const [settings, setSettings] = useState({
@@ -155,7 +160,7 @@ export default function SettingsView({ currentTheme = "dark", onThemeChange, cur
               className={`w-full mt-4 min-h-11 md:min-h-0 py-2 px-3 rounded-xl text-xs font-bold transition-colors ${
                 selectedTheme === "light"
                   ? "bg-[#3cb779] hover:bg-[#32a76c] text-white shadow-sm"
-                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                  : inactiveControl
               }`}
             >
               {selectedTheme === "light" ? "Active Theme" : "Select Light Theme"}
@@ -186,7 +191,7 @@ export default function SettingsView({ currentTheme = "dark", onThemeChange, cur
                   <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
                     Dark Theme (Industrial AI Cyberdeck)
                   </h4>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-800 text-slate-300">
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${isLight ? "bg-slate-100 text-slate-600" : "bg-slate-800 text-slate-300"}`}>
                     Night Monitoring Control Room
                   </span>
                 </div>
@@ -221,7 +226,7 @@ export default function SettingsView({ currentTheme = "dark", onThemeChange, cur
               className={`w-full mt-4 min-h-11 md:min-h-0 py-2 px-3 rounded-xl text-xs font-bold transition-colors ${
                 selectedTheme === "dark"
                   ? "bg-cyan-600 text-white shadow-sm"
-                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                  : inactiveControl
               }`}
             >
               {selectedTheme === "dark" ? "Active Theme" : "Select Dark Theme"}
