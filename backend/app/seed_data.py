@@ -4,6 +4,7 @@ import random
 from sqlalchemy.orm import Session
 from .models import User, Site, Camera, AIConfiguration, VehicleEvent, ParkingTicket
 from .services.auth_service import hash_password
+from .vehicle_classes import DEFAULT_ENABLED_CLASSES, DEFAULT_ENABLED_CLASSES_CSV
 
 def seed_database(db: Session):
     # Check if database already seeded
@@ -251,14 +252,14 @@ def seed_database(db: Session):
             "line_id": "line_north_gate",
             "direction": "Forward",
             "action": "Increment Forward",
-            "vehicle_classes": ["car", "van", "motorcycle", "bus", "truck"]
+            "vehicle_classes": list(DEFAULT_ENABLED_CLASSES)
         },
         {
             "id": "R002",
             "line_id": "line_north_gate",
             "direction": "Backward",
             "action": "Increment Backward",
-            "vehicle_classes": ["car", "van", "motorcycle", "bus", "truck"]
+            "vehicle_classes": list(DEFAULT_ENABLED_CLASSES)
         }
     ]
 
@@ -273,7 +274,7 @@ def seed_database(db: Session):
         iou_threshold=0.50,
         tracking_max_age=30,
         deduplication_seconds=3.0,
-        enabled_classes="car,motorcycle,bus,truck,van",
+        enabled_classes=DEFAULT_ENABLED_CLASSES_CSV,
         regions_json=json.dumps(regions_cam1),
         counting_lines_json=json.dumps(counting_lines_cam1),
         counting_rules_json=json.dumps(rules_cam1),
@@ -294,7 +295,7 @@ def seed_database(db: Session):
         iou_threshold=0.50,
         tracking_max_age=30,
         deduplication_seconds=3.0,
-        enabled_classes="car,motorcycle,bus,truck,van",
+        enabled_classes=DEFAULT_ENABLED_CLASSES_CSV,
         regions_json=json.dumps(regions_cam1),
         counting_lines_json=json.dumps(counting_lines_cam1),
         counting_rules_json=json.dumps(rules_cam1),

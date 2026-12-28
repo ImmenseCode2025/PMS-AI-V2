@@ -1,7 +1,9 @@
 from sqlalchemy import Column, Integer, String, Float, DateTime, Text, ForeignKey, Boolean
 from sqlalchemy.orm import relationship
 from datetime import datetime
+from ..config import settings
 from ..database import Base
+from ..vehicle_classes import DEFAULT_ENABLED_CLASSES_CSV
 
 class AIConfiguration(Base):
     __tablename__ = "ai_configurations"
@@ -18,12 +20,12 @@ class AIConfiguration(Base):
     change_reason = Column(String(255), default="Initial camera calibration")
     
     # Model & Tracking settings
-    model_name = Column(String(100), default="yolov8n.pt")
+    model_name = Column(String(100), default=lambda: settings.AI_MODEL)
     confidence_threshold = Column(Float, default=0.45)
     iou_threshold = Column(Float, default=0.50)
     tracking_max_age = Column(Integer, default=30)
     deduplication_seconds = Column(Float, default=3.0)
-    enabled_classes = Column(String(255), default="car,motorcycle,bus,truck,van")
+    enabled_classes = Column(String(255), default=DEFAULT_ENABLED_CLASSES_CSV)
     
     # JSON strings for geometric definitions:
     # regions: list of {id, name, type: 'polygon'|'rectangle'|'exclusion', points: [{x,y}], role: 'entrance'|'exit'|'lane'|'queue'}

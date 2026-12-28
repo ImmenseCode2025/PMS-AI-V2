@@ -5,13 +5,18 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 import random
 
+from sqlalchemy import and_, func, or_
 from ..database import get_db
+from ..vehicle_classes import filter_values
 from ..models.ticket import ParkingTicket
 from ..models.camera import Camera
 from ..models.site import Site
 from ..models.vehicle_event import VehicleEvent
 from ..models.user import User
-from ..schemas import TicketResponse, TicketGenerateRequest
+from ..schemas import TicketResponse, TicketGenerateRequest, VehicleTypeCorrection
+from ..services.classification_service import CorrectionError, correct_event_type, ticket_can_be_repriced
+from ..services.site_pricing_service import resolve_ticket_amount
+from ..vehicle_classes import normalize_class
 from ..services.auth_service import (
     get_current_user, require_role, apply_site_scope, ensure_site_access, get_user_site_ids,
     should_mask_plates, mask_plate,
@@ -64,12 +69,74 @@ def _set_ticket_types(db: Session, tickets, mask_plates: bool = False) -> List[T
         responses.append(resp)
     return responses
 
+def _exit_camera_ids(db: Session) -> List[int]:
+    return [
+        camera_id for camera_id, camera_type in db.query(Camera.id, Camera.camera_type).all()
+        if str(camera_type or "").strip().lower() == "exit"
+    ]
+
+
+# The same rule _set_ticket_types uses for the "Type" shown on each ticket, written
+# as SQL so the Entrance/Exit filter also pages and totals correctly:
+# Exit = made by an exit camera, or by an entry camera whose role is "exit", or
+# (no camera recorded) has an exit time. Every other ticket is an Entrance.
+def _exit_ticket_condition(db: Session):
+    exit_ids = _exit_camera_ids(db)
+    conditions = [
+        ParkingTicket.exit_camera_id.isnot(None),
+        and_(ParkingTicket.entry_camera_id.is_(None), ParkingTicket.exit_time.isnot(None)),
+    ]
+    if exit_ids:
+        conditions.append(ParkingTicket.entry_camera_id.in_(exit_ids))
+    return or_(*conditions)
+
+
+def _entrance_ticket_condition(db: Session):
+    exit_ids = _exit_camera_ids(db)
+    entry_not_exit = ParkingTicket.entry_camera_id.isnot(None)
+    if exit_ids:
+        entry_not_exit = and_(entry_not_exit, ParkingTicket.entry_camera_id.notin_(exit_ids))
+    return and_(
+        ParkingTicket.exit_camera_id.is_(None),
+        or_(entry_not_exit, and_(ParkingTicket.entry_camera_id.is_(None), ParkingTicket.exit_time.is_(None))),
+    )
+
+
+MAX_HOUR_FILTER_DAYS = 400
+
+
+def _filter_local_hour(query, hour: int, start_date: Optional[date], end_date: Optional[date],
+                       site_timezone: ZoneInfo):
+    """Keep tickets whose crossing time (entry_time, stored in UTC) falls in the
+    given local hour on any day of the date range. Without a start date the range
+    starts at the earliest matching ticket; without an end date it ends today."""
+    if end_date is None:
+        end_date = datetime.now(site_timezone).date()
+    if start_date is None:
+        earliest = query.with_entities(func.min(ParkingTicket.entry_time)).scalar()
+        if earliest is None:
+            return query
+        start_date = earliest.replace(tzinfo=timezone.utc).astimezone(site_timezone).date()
+    start_date = max(start_date, end_date - timedelta(days=MAX_HOUR_FILTER_DAYS))
+    windows = []
+    day = start_date
+    while day <= end_date:
+        start_local = datetime.combine(day, time(hour), tzinfo=site_timezone)
+        start_utc = start_local.astimezone(timezone.utc).replace(tzinfo=None)
+        end_utc = (start_local + timedelta(hours=1)).astimezone(timezone.utc).replace(tzinfo=None)
+        windows.append(and_(ParkingTicket.entry_time >= start_utc, ParkingTicket.entry_time < end_utc))
+        day += timedelta(days=1)
+    return query.filter(or_(*windows)) if windows else query.filter(False)
+
+
 @router.get("", response_model=List[TicketResponse])
 def list_tickets(
     site_id: Optional[int] = Query(None),
     ticket_status: Optional[str] = Query(None),
     ai_match_status: Optional[str] = Query(None),
     vehicle_type: Optional[str] = Query(None),
+    ticket_type: Optional[str] = Query(None, description="entrance or exit"),
+    hour: Optional[int] = Query(None, ge=0, le=23, description="Local hour of the crossing time, 0-23"),
     search: Optional[str] = Query(None),
     start_date: Optional[date] = Query(None),
     end_date: Optional[date] = Query(None),
@@ -96,7 +163,13 @@ def list_tickets(
     if ai_match_status:
         query = query.filter(ParkingTicket.ai_match_status == ai_match_status)
     if vehicle_type:
-        query = query.filter(ParkingTicket.vehicle_type == vehicle_type)
+        # One type or several, comma-separated ("car,suv").
+        query = query.filter(func.lower(ParkingTicket.vehicle_type).in_(filter_values(vehicle_type)))
+    if ticket_type:
+        direction = ticket_type.strip().lower()
+        if direction not in {"entrance", "exit"}:
+            raise HTTPException(status_code=422, detail="ticket_type must be entrance or exit")
+        query = query.filter(_exit_ticket_condition(db) if direction == "exit" else _entrance_ticket_condition(db))
     if search:
         s = f"%{search}%"
         query = query.filter(
@@ -105,7 +178,7 @@ def list_tickets(
 
     if start_date and end_date and start_date > end_date:
         raise HTTPException(status_code=422, detail="Start date must be on or before end date")
-    if start_date or end_date:
+    if start_date or end_date or hour is not None:
         timezone_name = "Asia/Karachi"
         if site_id:
             site = db.query(Site).filter(Site.id == site_id).first()
@@ -115,6 +188,8 @@ def list_tickets(
             site_timezone = ZoneInfo(timezone_name)
         except Exception:
             site_timezone = ZoneInfo("Asia/Karachi")
+        if hour is not None:
+            query = _filter_local_hour(query, hour, start_date, end_date, site_timezone)
         if start_date:
             start_local = datetime.combine(start_date, time.min, tzinfo=site_timezone)
             query = query.filter(ParkingTicket.entry_time >= start_local.astimezone(timezone.utc).replace(tzinfo=None))
@@ -242,3 +317,51 @@ def sync_tickets_from_pms(
         details={"site_id": site_id, "synced_count": result.get("synced_count", 0)}
     )
     return result
+
+
+@router.post("/{ticket_id}/correct-type")
+def correct_ticket_vehicle_type(
+    ticket_id: int,
+    payload: VehicleTypeCorrection,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(["Super Admin", "Administrator", "Site Manager", "Monitoring Operator", "Auditor"]))
+):
+    """Set the true vehicle type of a ticket's vehicle. Goes through the ticket's
+    detection event when it has one, so the image is kept for training."""
+    t = db.query(ParkingTicket).filter(ParkingTicket.id == ticket_id).first()
+    if not t:
+        raise HTTPException(status_code=404, detail="Parking ticket not found")
+    ensure_site_access(current_user, t.site_id)
+    event = (
+        db.query(VehicleEvent)
+        .filter(VehicleEvent.ticket_id == t.id)
+        .order_by(VehicleEvent.timestamp.desc())
+        .first()
+    )
+    try:
+        if event:
+            return correct_event_type(db, event, payload.vehicle_type, current_user)
+        new_class = normalize_class(payload.vehicle_type)
+        if not new_class:
+            raise CorrectionError(f"Unknown vehicle type '{payload.vehicle_type}'")
+    except CorrectionError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))
+
+    # Ticket without a detection event (manual or PMS ticket): fix the ticket only.
+    old_type, old_amount = t.vehicle_type, t.amount
+    t.vehicle_type = new_class
+    repriced = ticket_can_be_repriced(t)
+    if repriced:
+        t.amount = resolve_ticket_amount(db, t.site_id, new_class)
+    db.commit()
+    log_audit_event(
+        db=db, action="VEHICLE_TYPE_CORRECTION", resource_type="ParkingTicket", resource_id=str(t.id),
+        actor=current_user,
+        details={"old_type": old_type, "new_type": new_class, "old_amount": old_amount, "amount": t.amount},
+    )
+    return {
+        "event_id": None, "vehicle_class": new_class, "old_class": old_type, "changed": old_type != new_class,
+        "training_image_saved": False,
+        "ticket": {"id": t.id, "ticket_number": t.ticket_number, "old_type": old_type,
+                    "old_amount": old_amount, "amount": t.amount, "repriced": repriced},
+    }

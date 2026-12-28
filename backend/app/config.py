@@ -8,6 +8,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 SNAPSHOTS_DIR = DATA_DIR / "snapshots"
 CLIPS_DIR = DATA_DIR / "clips"
+# Clean (no overlay) image of each counted vehicle, and operator-labelled copies
+# of them sorted by vehicle class, for training a better classifier.
+CROPS_DIR = DATA_DIR / "crops"
+TRAINING_DIR = DATA_DIR / "training"
+# Vehicle type refiner: the published model, its training runs and status.
+TYPE_REFINER_DIR = DATA_DIR / "models"
 
 SNAPSHOTS_DIR.mkdir(parents=True, exist_ok=True)
 CLIPS_DIR.mkdir(parents=True, exist_ok=True)
@@ -152,10 +158,13 @@ class Settings:
     SITE_PRICING_SYNC_TIMEOUT_SEC: float = float(os.getenv("SITE_PRICING_SYNC_TIMEOUT_SEC", "20"))
     # Ticket amount when a site has no synced price for the vehicle type.
     DEFAULT_TICKET_AMOUNT: float = float(os.getenv("DEFAULT_TICKET_AMOUNT", "0"))
-    # Maps AI detector classes to PMS vehicle type names ("detected:pms,...").
+    # Maps AI detector classes to PMS vehicle type names ("detected:pms,..."), used when a
+    # site has no price under the detected name itself. suv keeps the price it
+    # got before YOLOE split it out of car; pickup and rickshaw are charged the car price;
+    # bus and truck, when a site has no price for them, the van price.
     VEHICLE_TYPE_ALIASES: str = os.getenv(
         "VEHICLE_TYPE_ALIASES",
-        "motorcycle:bike,motorbike:bike,scooter:bike,truck:van,minibus:van",
+        "motorcycle:bike,motorbike:bike,scooter:bike,truck:van,bus:van,minibus:van,suv:car,jeep:car,pickup:car,rickshaw:car",
     )
 
     # AI Defaults
@@ -169,12 +178,35 @@ class Settings:
 
     # AI load limits. YOLO runs on every processed frame of every camera, so on a CPU-only
     # server these decide how much CPU is left for the API, MySQL and the web server.
+    # Detection model, shared by every camera. YOLOE (open-vocabulary) weights are told which
+    # vehicle types to find by text prompt (app/vehicle_classes.py); the first load downloads
+    # the weights and a text encoder, so it needs internet once. Larger = more accurate, slower:
+    # yoloe-26s-seg.pt (~2x faster) misreads many cars as vans on this site's cameras, so 26l is the default.
+    AI_MODEL: str = os.getenv("AI_MODEL", "yoloe-26l-seg.pt").strip() or "yoloe-26l-seg.pt"
+    # COCO model used if the YOLOE model cannot load (sees car, bike, van/bus, truck only).
+    AI_FALLBACK_MODEL: str = os.getenv("AI_FALLBACK_MODEL", "yolov8n.pt").strip() or "yolov8n.pt"
     # AI_DEVICE: blank = auto (GPU if PyTorch sees one), "cpu", or a GPU index such as "0".
     AI_DEVICE: str = os.getenv("AI_DEVICE", "").strip()
     # CPU threads PyTorch may use for inference (default: half the logical CPUs).
     AI_TORCH_THREADS: int = max(1, int(os.getenv("AI_TORCH_THREADS", "0") or 0) or (os.cpu_count() or 2) // 2)
     # Frames per second each camera is analysed and streamed at (1-30).
     AI_MAX_FPS: float = min(30.0, max(1.0, float(os.getenv("AI_MAX_FPS", "15") or 15)))
+
+    # Vehicle type refiner (app/ai_engine/type_refiner.py): a small classifier
+    # retrained from operators' vehicle-type corrections every
+    # TYPE_REFINER_TRAIN_HOURS. A new model is published only if it beats the
+    # detector on held-out corrections; until then nothing changes.
+    TYPE_REFINER_ENABLED: bool = os.getenv("TYPE_REFINER_ENABLED", "1").strip().lower() in {"1", "true", "yes"}
+    TYPE_REFINER_TRAIN_HOURS: float = max(0.5, float(os.getenv("TYPE_REFINER_TRAIN_HOURS", "6") or 6))
+    # Types the refiner may re-decide between (each needs TYPE_REFINER_MIN_PER_CLASS examples).
+    TYPE_REFINER_CLASSES: str = os.getenv("TYPE_REFINER_CLASSES", "car,van,rickshaw")
+    TYPE_REFINER_MIN_PER_CLASS: int = max(5, int(os.getenv("TYPE_REFINER_MIN_PER_CLASS", "15") or 15))
+    TYPE_REFINER_MIN_CONF: float = float(os.getenv("TYPE_REFINER_MIN_CONF", "0.6") or 0.6)
+    # 0 (default): the refiner decides a vehicle's type once, on the crop taken when it
+    # is counted. 1: also re-decide every detection on every frame (the old behaviour).
+    TYPE_REFINER_PER_FRAME: bool = os.getenv("TYPE_REFINER_PER_FRAME", "0").strip().lower() in {"1", "true", "yes"}
+    TYPE_REFINER_IMGSZ: int = int(os.getenv("TYPE_REFINER_IMGSZ", "224") or 224)
+    TYPE_REFINER_BASE_MODEL: str = os.getenv("TYPE_REFINER_BASE_MODEL", "yolo11n-cls.pt")
 
     # Live feed (MJPEG) bandwidth. Every open camera tile is a separate stream to every viewer,
     # so these decide how much of the server's upload bandwidth the feeds use. They do not

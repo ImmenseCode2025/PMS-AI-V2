@@ -6,7 +6,77 @@ from .counting_rules import (
     classify_movement_direction,
     classify_gate_crossing_direction,
     point_in_polygon,
+    segment_crosses_polygon,
 )
+
+# Crossing regions: a vehicle counts as soon as it is inside the region (anywhere)
+# and has moved at least this far (normalized frame units, 0.03 = 3% of the frame)
+# in the gate's direction since it was first seen there. The minimum keeps parked
+# or waiting vehicles from being counted on detection-box jitter.
+REGION_MIN_TRAVEL = 0.03
+
+_CARDINAL_VECTORS = {"up": (0.0, -1.0), "down": (0.0, 1.0), "left": (-1.0, 0.0), "right": (1.0, 0.0)}
+
+
+def _region_points(line: Dict) -> Optional[List[Dict[str, float]]]:
+    points = line.get("points")
+    return points if isinstance(points, list) and len(points) >= 3 else None
+
+
+def _region_headings(line: Dict) -> List[Tuple[Tuple[float, float], str]]:
+    """The movement directions a region gate counts, each with its direction label.
+
+    The gate's p1 -> p2 axis gives the same Forward/Backward/Left/Right meaning as a
+    line gate, so rules and reports read the same.
+    """
+    mode = str(line.get("direction_mode") or "").strip().lower()
+    p1 = (line["p1"]["x"], line["p1"]["y"])
+    p2 = (line["p2"]["x"], line["p2"]["y"])
+    lx, ly = p2[0] - p1[0], p2[1] - p1[1]
+    length = math.hypot(lx, ly)
+    forward = (-ly / length, lx / length) if length else (0.0, -1.0)
+    backward = (-forward[0], -forward[1])
+
+    if mode == "custom" and line.get("direction_angle") not in (None, ""):
+        try:
+            angle = math.radians(float(line["direction_angle"]))
+            heading = (math.cos(angle), math.sin(angle))
+            return [(heading, _direction_for_vector(heading, p1, p2))]
+        except (TypeError, ValueError):
+            pass
+    if mode in _CARDINAL_VECTORS:
+        heading = _CARDINAL_VECTORS[mode]
+        return [(heading, _direction_for_vector(heading, p1, p2))]
+    if mode == "forward":
+        return [(forward, "Forward")]
+    if mode == "backward":
+        return [(backward, "Backward")]
+    both = [(forward, "Forward"), (backward, "Backward")]
+    if mode in {"both", "any"}:
+        return both
+    enabled = {str(d).lower() for d in line.get("enabled_directions") or []}
+    if not enabled or enabled & {"both", "any"}:
+        return both
+    return [(vec, label) for vec, label in both
+            if enabled & ({"forward", "up"} if label == "Forward" else {"backward", "down"})]
+
+
+def _region_motion_direction(line: Dict, start: Tuple[float, float],
+                             now: Tuple[float, float]) -> Tuple[Optional[str], float]:
+    """(direction label, progress) for movement start -> now inside a region gate.
+
+    The label is set once the vehicle has moved REGION_MIN_TRAVEL within the
+    180-degree range of a counted direction. progress is the furthest it has moved
+    along any counted direction (negative when it is moving away from all of them).
+    """
+    move = (now[0] - start[0], now[1] - start[1])
+    progress = -math.inf
+    for heading, label in _region_headings(line):
+        along = move[0] * heading[0] + move[1] * heading[1]
+        if along >= REGION_MIN_TRAVEL:
+            return label, along
+        progress = max(progress, along)
+    return None, progress
 
 # A vehicle that was counted, then lost (occlusion, missed detections) and
 # re-acquired under a new track ID near where it vanished, keeps its "counted"
@@ -86,11 +156,19 @@ class Track:
         self.bbox = bbox # [x1, y1, x2, y2] normalized 0-1
         self.vehicle_class = vehicle_class
         self.confidence = confidence
+        # Confidence-weighted class votes. The detector can flip between close
+        # classes (car/suv, van/bus) from frame to frame; the track keeps the
+        # class it was seen as most, so its event gets a stable vehicle type.
+        self.class_votes: Dict[str, float] = {vehicle_class: confidence}
         self.history: List[Tuple[float, float, float]] = [] # [(cx, cy, timestamp)]
         self.age = 0
         self.time_since_update = 0
         self.plate: str = ""  # License plate from synthetic / ANPR
         self.update_centroid(bbox)
+
+    def vote_class(self, vehicle_class: str, confidence: float):
+        self.class_votes[vehicle_class] = self.class_votes.get(vehicle_class, 0.0) + confidence
+        self.vehicle_class = max(self.class_votes, key=self.class_votes.get)
 
     def get_centroid(self) -> Tuple[float, float]:
         x1, y1, x2, y2 = self.bbox
@@ -120,6 +198,27 @@ class VehicleTracker:
         self.negated_track_ids: set = set()
         # (x, y, lost_at, origin_tracking_id) of counted vehicles whose tracks were recently lost.
         self.recently_counted: List[Tuple[float, float, float, int]] = []
+        # (track_id, gate_id) -> where a vehicle's movement in a crossing region is measured
+        # from: just before it entered, where it was first seen inside, or where it turned.
+        self.region_entry: Dict[Tuple[int, str], Tuple[float, float]] = {}
+
+    def _region_step(self, track_id: int, track: "Track", gate_id: str, points: List[Dict[str, float]],
+                     p_prev: Tuple[float, float], p_curr: Tuple[float, float]
+                     ) -> Optional[Tuple[Tuple[float, float], Tuple[float, float]]]:
+        """Follow a track in a crossing region. Returns (start, now) while it is in the
+        region, on the step it leaves, or when it jumps right over it; else None."""
+        key = (track_id, gate_id)
+        was_in = point_in_polygon(p_prev[0], p_prev[1], points)
+        now_in = point_in_polygon(p_curr[0], p_curr[1], points)
+        if now_in:
+            # Entering: measure from just outside. First seen inside: from there.
+            return self.region_entry.setdefault(key, p_prev), p_curr
+        if was_in:
+            # The step that leaves the region still counts toward its movement in it.
+            return self.region_entry.pop(key, p_prev), p_curr
+        if segment_crosses_polygon(p_prev, p_curr, points):
+            return p_prev, p_curr
+        return None
 
     @staticmethod
     def _is_negation_gate(line: Dict) -> bool:
@@ -206,7 +305,7 @@ class VehicleTracker:
             if best_det_idx >= 0:
                 det = detections[best_det_idx]
                 track.update_centroid(det["bbox"])
-                track.vehicle_class = det["class"]
+                track.vote_class(det["class"], det["conf"])
                 track.confidence = det["conf"]
                 track.time_since_update = 0
                 # Persist plate info if provided by detector/synthetic stream
@@ -238,6 +337,9 @@ class VehicleTracker:
             self.count_origin.pop(tid, None)
             self.negated_track_ids.discard(tid)
             del self.tracks[tid]
+        if dead_ids:
+            dead = set(dead_ids)
+            self.region_entry = {k: v for k, v in self.region_entry.items() if k[0] not in dead}
         self.recently_counted = [entry for entry in self.recently_counted if now - entry[2] <= REACQUIRE_SECONDS]
 
         # Check line crossing events & counting rules
@@ -265,8 +367,14 @@ class VehicleTracker:
             if is_excluded:
                 continue
 
-            # Check counting lines
+            # Check counting gates: crossing regions (polygon) and legacy lines
             for line in counting_lines:
+                region = _region_points(line)
+                crossing = None
+                if region is not None and track.time_since_update == 0:
+                    # Region state is followed every frame, before the skips below,
+                    # so entry points are known even for gates that are skipped now.
+                    crossing = self._region_step(track_id, track, str(line.get("id")), region, p_prev, p_curr)
                 is_negation = self._is_negation_gate(line)
                 if is_negation:
                     # A negation gate takes back at most one count per crossing
@@ -279,7 +387,25 @@ class VehicleTracker:
                 p1 = (line["p1"]["x"], line["p1"]["y"])
                 p2 = (line["p2"]["x"], line["p2"]["y"])
                 
-                if line_segments_intersect(p_prev, p_curr, p1, p2):
+                line_mode = str(line.get("direction_mode", "")).strip().lower()
+                if region is not None:
+                    if crossing is None:
+                        continue
+                    direction, progress = _region_motion_direction(line, crossing[0], crossing[1])
+                    if direction is None:
+                        key = (track_id, str(line.get("id")))
+                        if progress < 0 and key in self.region_entry:
+                            # Moving the other way: measure afresh from here, so a
+                            # vehicle that turns back toward the gate direction is
+                            # judged on its new movement.
+                            self.region_entry[key] = p_curr
+                        continue
+                    is_enabled = True
+                    matches = {
+                        "forward": ["forward", "up"],
+                        "backward": ["backward", "down"],
+                    }.get(direction.lower(), [direction.lower()])
+                elif line_segments_intersect(p_prev, p_curr, p1, p2):
                     line_mode = str(line.get("direction_mode", "")).strip().lower()
                     is_bidirectional = line_mode in {"both", "any"}
                     screen_direction = _screen_direction_vector(line_mode)
@@ -343,58 +469,61 @@ class VehicleTracker:
                     else:
                         is_enabled = any(alias in enabled_dirs for alias in matches) or "both" in enabled_dirs or "any" in enabled_dirs or len(enabled_dirs) == 0
 
-                    if is_enabled:
-                        # Find matching rule
-                        matching_rule = None
-                        for r in rules:
-                            if r.get("line_id") == line.get("id"):
-                                r_dir = str(r.get("direction", "")).lower()
-                                mode_aliases = {
-                                    "up": {"forward", "up"},
-                                    "down": {"backward", "down"},
-                                    "left": {"left"},
-                                    "right": {"right"},
-                                }.get(line_mode, set())
-                                if (
-                                    line_mode == "custom"
-                                    or r_dir in matches
-                                    or r_dir in mode_aliases
-                                    or r_dir in ["both", "any", ""]
-                                    or not r_dir
-                                ):
-                                    matching_rule = r
-                                    break
+                else:
+                    continue
 
-                        events_generated.append({
-                            "tracking_id": track_id,
-                            "vehicle_class": track.vehicle_class,
-                            "license_plate": track.plate or None,
-                            "direction": direction,
-                            "confidence": round(track.confidence, 2),
-                            "line_id": line.get("id"),
-                            "line_name": line.get("name", "Counting Line"),
-                            "rule_id": matching_rule.get("id") if matching_rule else "R-AUTO",
-                            "rule_direction": matching_rule.get("direction") if matching_rule else None,
-                            "rule_action": matching_rule.get("action") if matching_rule else None,
-                            "position": p_curr,
-                            "count_effect": "negate" if is_negation else "count",
-                            # For a negation: whether this vehicle's own count is
-                            # known on this camera, and the ID it was counted under.
-                            "was_counted": is_counted,
-                            "counted_tracking_id": self.count_origin.get(track_id, track_id) if is_counted else None,
-                        })
-                        if is_negation:
-                            # Un-count it: if it turns round and comes back in, it counts again.
-                            self.counted_track_ids.discard(track_id)
-                            self.count_origin.pop(track_id, None)
-                            self.negated_track_ids.add(track_id)
-                        else:
-                            # Count each vehicle once, even if it crosses several
-                            # gates (or two gates in the same frame).
-                            self.counted_track_ids.add(track_id)
-                            self.count_origin[track_id] = track_id
-                            self.negated_track_ids.discard(track_id)
-                        break
+                if is_enabled:
+                    # Find matching rule
+                    matching_rule = None
+                    for r in rules:
+                        if r.get("line_id") == line.get("id"):
+                            r_dir = str(r.get("direction", "")).lower()
+                            mode_aliases = {
+                                "up": {"forward", "up"},
+                                "down": {"backward", "down"},
+                                "left": {"left"},
+                                "right": {"right"},
+                            }.get(line_mode, set())
+                            if (
+                                line_mode == "custom"
+                                or r_dir in matches
+                                or r_dir in mode_aliases
+                                or r_dir in ["both", "any", ""]
+                                or not r_dir
+                            ):
+                                matching_rule = r
+                                break
+
+                    events_generated.append({
+                        "tracking_id": track_id,
+                        "vehicle_class": track.vehicle_class,
+                        "license_plate": track.plate or None,
+                        "direction": direction,
+                        "confidence": round(track.confidence, 2),
+                        "line_id": line.get("id"),
+                        "line_name": line.get("name", "Counting Line"),
+                        "rule_id": matching_rule.get("id") if matching_rule else "R-AUTO",
+                        "rule_direction": matching_rule.get("direction") if matching_rule else None,
+                        "rule_action": matching_rule.get("action") if matching_rule else None,
+                        "position": p_curr,
+                        "count_effect": "negate" if is_negation else "count",
+                        # For a negation: whether this vehicle's own count is
+                        # known on this camera, and the ID it was counted under.
+                        "was_counted": is_counted,
+                        "counted_tracking_id": self.count_origin.get(track_id, track_id) if is_counted else None,
+                    })
+                    if is_negation:
+                        # Un-count it: if it turns round and comes back in, it counts again.
+                        self.counted_track_ids.discard(track_id)
+                        self.count_origin.pop(track_id, None)
+                        self.negated_track_ids.add(track_id)
+                    else:
+                        # Count each vehicle once, even if it crosses several
+                        # gates (or two gates in the same frame).
+                        self.counted_track_ids.add(track_id)
+                        self.count_origin[track_id] = track_id
+                        self.negated_track_ids.discard(track_id)
+                    break
 
         # Format track summaries for rendering
         active_tracks_data = []

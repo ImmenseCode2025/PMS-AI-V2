@@ -8,7 +8,9 @@ from datetime import datetime
 from typing import Callable, Dict, List, Optional
 import numpy as np
 
-from ..config import SNAPSHOTS_DIR, settings
+from ..config import CROPS_DIR, SNAPSHOTS_DIR, settings
+from .type_refiner import get_refiner, pad_crop
+from ..vehicle_classes import empty_counts, parse_enabled_classes
 from .counting_rules import point_in_polygon
 from .detector import VehicleDetector
 from .synthetic_stream import SyntheticCCTVStream
@@ -82,7 +84,7 @@ def _studio_direction_label(line: Dict, direction) -> str:
     return "DOWN" if dy > 0 else "UP"
 
 
-def _draw_negation_gate(frame, line, p1, p2, mid_x, mid_y, coverage_radius, directions, sectors):
+def _draw_negation_gate(frame, line, p1, p2, mid_x, mid_y, coverage_radius, directions, sectors, region=None):
     """Draw a negation gate as AI Studio shows it (Studio's canvas is 960 px wide)."""
     k = frame.shape[1] / 960.0
 
@@ -102,13 +104,19 @@ def _draw_negation_gate(frame, line, p1, p2, mid_x, mid_y, coverage_radius, dire
         cv2.putText(frame, "180", (lx - tw // 2, ly), font, scale, label_color, px(1), cv2.LINE_AA)
         cv2.circle(frame, (lx + tw // 2 + px(3), ly - th), px(1.6), label_color, 1, cv2.LINE_AA)
 
-    # Dashed red line.
-    _dashed_line(frame, p1, p2, NEG_RED, px(4), 12 * k, 6 * k)
+    if region is not None:
+        # Crossing region: dashed red outline (shaded in pass 1).
+        pts = [tuple(int(v) for v in pt[0]) for pt in region]
+        for a, b in zip(pts, pts[1:] + pts[:1]):
+            _dashed_line(frame, a, b, NEG_RED, px(3), 12 * k, 6 * k)
+    else:
+        # Dashed red line.
+        _dashed_line(frame, p1, p2, NEG_RED, px(4), 12 * k, 6 * k)
 
-    # End handles: green start, red end, white ring.
-    for point, color in ((p1, START_GREEN), (p2, NEG_RED)):
-        cv2.circle(frame, point, px(11), color, -1, cv2.LINE_AA)
-        cv2.circle(frame, point, px(11), WHITE, px(2.5), cv2.LINE_AA)
+        # End handles: green start, red end, white ring.
+        for point, color in ((p1, START_GREEN), (p2, NEG_RED)):
+            cv2.circle(frame, point, px(11), color, -1, cv2.LINE_AA)
+            cv2.circle(frame, point, px(11), WHITE, px(2.5), cv2.LINE_AA)
 
     # White centre dot with a red ring.
     cv2.circle(frame, (mid_x, mid_y), px(9), WHITE, -1, cv2.LINE_AA)
@@ -230,12 +238,13 @@ class CameraWorker:
         self.ai_status = "Running"
         self.reconnect_attempts = 0
         self.total_counts = {"Forward": 0, "Backward": 0, "Left": 0, "Right": 0}
-        self.vehicle_type_counts = {"car": 0, "motorcycle": 0, "van": 0, "bus": 0, "truck": 0}
+        self.vehicle_type_counts = empty_counts()
         self.flash_until = 0.0 # Show the "VEHICLE COUNTED" flash until this time
         self.flash_negated = False # True when the latest flash is a negation gate taking a count back
 
     def update_config(self, version: int, regions: List[Dict], counting_lines: List[Dict], 
-                      rules: List[Dict], enabled_directions: List[str] = None):
+                      rules: List[Dict], enabled_directions: List[str] = None,
+                      enabled_classes=None, confidence_threshold: Optional[float] = None):
         with self.lock:
             self.config_version = version
             self.regions = regions
@@ -243,7 +252,10 @@ class CameraWorker:
             self.rules = rules
             if enabled_directions:
                 self.enabled_directions = enabled_directions
-            logger.info(f"CameraWorker {self.camera_code} config updated to version {version} ({len(counting_lines)} lines, {len(regions)} regions)")
+            classes = parse_enabled_classes(enabled_classes)
+            self.detector.configure(enabled_classes=classes, conf_thresh=confidence_threshold)
+            logger.info(f"CameraWorker {self.camera_code} config updated to version {version} "
+                        f"({len(counting_lines)} lines, {len(regions)} regions, classes: {','.join(classes)})")
 
     def start(self):
         if self.running:
@@ -368,7 +380,7 @@ class CameraWorker:
                         regions=self.regions,
                         rules=self.rules
                     )
-                type_counts = {"car": 0, "motorcycle": 0, "van": 0, "bus": 0, "truck": 0}
+                type_counts = empty_counts()
                 for track in active_tracks:
                     vehicle_type = str(track.get("class", "")).lower()
                     if vehicle_type in type_counts:
@@ -388,7 +400,11 @@ class CameraWorker:
 
                         # Build event payload
                         event_code = f"EVT-{now_dt.strftime('%Y%m%d')}-{random_event_suffix()}"
+                        crop = self._event_crop(frame, active_tracks, ev["tracking_id"])
+                        if not is_negation:
+                            self._decide_type_at_count(ev, crop, active_tracks, event_code)
                         snapshot_url = self._save_event_snapshot(frame, active_tracks, event_code)
+                        self._save_event_crop(crop, event_code)
                         event_payload = {
                             "event_code": event_code,
                             "site_id": self.site_id,
@@ -471,6 +487,52 @@ class CameraWorker:
             return None
 
     @staticmethod
+    def _event_crop(frame: np.ndarray, active_tracks: List[Dict], tracking_id) -> Optional[np.ndarray]:
+        """The counted vehicle without overlays. Track boxes are normalized (0-1); the
+        crop is padded exactly like the type refiner's input."""
+        try:
+            track = next((t for t in active_tracks if t.get("id") == tracking_id), None)
+            if not track or not track.get("bbox"):
+                return None
+            h, w = frame.shape[:2]
+            x1, y1, x2, y2 = (float(v) for v in track["bbox"])
+            return pad_crop(frame, (x1 * w, y1 * h, x2 * w, y2 * h))
+        except Exception:
+            logger.exception("Could not crop counted vehicle %s", tracking_id)
+            return None
+
+    def _decide_type_at_count(self, ev: Dict, crop: Optional[np.ndarray], active_tracks: List[Dict],
+                              event_code: str) -> None:
+        """Let the type refiner decide the counted vehicle's type once, on the same crop
+        that is saved for training, instead of trusting per-frame votes that include
+        far-away and half-visible frames. Keeps the detector's type when the refiner
+        has no model, does not cover that type, or is not confident."""
+        current = str(ev.get("vehicle_class") or "").lower()
+        decided = get_refiner().classify_crop(crop, current, set(self.detector.enabled_classes))
+        if not decided:
+            return
+        new_class, conf = decided
+        if new_class != current:
+            logger.info("[%s] %s type %s -> %s (refiner %.0f%%)", self.camera_code, event_code,
+                        current, new_class, conf * 100)
+            ev["vehicle_class"] = new_class
+            # The evidence snapshot shows the decided type on the counted vehicle.
+            for t in active_tracks:
+                if t.get("id") == ev.get("tracking_id"):
+                    t["class"] = new_class
+
+    @staticmethod
+    def _save_event_crop(crop: Optional[np.ndarray], event_code: str) -> None:
+        """Save the counted vehicle's crop for labelling and training."""
+        if crop is None:
+            return
+        try:
+            CROPS_DIR.mkdir(parents=True, exist_ok=True)
+            cv2.imwrite(str(CROPS_DIR / f"{event_code}.jpg"), crop, [cv2.IMWRITE_JPEG_QUALITY, 95])
+        except Exception:
+            logger.exception("Could not save vehicle crop for %s", event_code)
+
+    @staticmethod
     def _limit_frame_size(frame: np.ndarray) -> np.ndarray:
         h, w = frame.shape[:2]
         if w <= MAX_PROCESS_WIDTH:
@@ -497,6 +559,7 @@ class CameraWorker:
                 region_pts.append((reg, pts))
 
         gate_geometry = []
+        gate_regions = {}  # id(line) -> pixel polygon of a crossing-region gate
         for line in counting_lines:
             p1 = (int(line["p1"]["x"] * w), int(line["p1"]["y"] * h))
             p2 = (int(line["p2"]["x"] * w), int(line["p2"]["y"] * h))
@@ -516,6 +579,10 @@ class CameraWorker:
                 sector = np.array([(mid_x, mid_y), *arc_points], dtype=np.int32).reshape((-1, 1, 2))
                 sectors.append((dir_x, dir_y, arc_points, sector))
             gate_geometry.append((line, p1, p2, mid_x, mid_y, coverage_radius, directions, sectors))
+            if isinstance(line.get("points"), list) and len(line["points"]) >= 3:
+                gate_regions[id(line)] = np.array(
+                    [(int(pt["x"] * w), int(pt["y"] * h)) for pt in line["points"]], dtype=np.int32
+                ).reshape((-1, 1, 2))
 
         if region_pts or gate_geometry:
             overlay = frame.copy()
@@ -523,6 +590,9 @@ class CameraWorker:
                 color = (0, 0, 160) if reg.get("type") == "exclusion" else (180, 100, 20)
                 cv2.fillPoly(overlay, [pts], color)
             for line, *_, sectors in gate_geometry:
+                if id(line) in gate_regions:
+                    region_fill = NEG_RED if _is_negation_gate(line) else (0, 200, 255)
+                    cv2.fillPoly(overlay, [gate_regions[id(line)]], region_fill)
                 sector_fill = NEG_RED if _is_negation_gate(line) else (65, 185, 120)
                 for _dx, _dy, _arc, sector in sectors:
                     cv2.fillPoly(overlay, [sector], sector_fill)
@@ -552,7 +622,8 @@ class CameraWorker:
         for line, p1, p2, mid_x, mid_y, coverage_radius, directions, sectors in gate_geometry:
             if _is_negation_gate(line):
                 # Same look as in AI Studio, so operators recognise it.
-                _draw_negation_gate(frame, line, p1, p2, mid_x, mid_y, coverage_radius, directions, sectors)
+                _draw_negation_gate(frame, line, p1, p2, mid_x, mid_y, coverage_radius, directions, sectors,
+                                    gate_regions.get(id(line)))
                 continue
             for dir_x, dir_y, arc_points, sector in sectors:
                 cv2.polylines(frame, [sector], True, (100, 230, 170), 2, cv2.LINE_AA)
@@ -570,10 +641,14 @@ class CameraWorker:
                     max(1, int(w / 960)), cv2.LINE_AA,
                 )
 
-            # Bright yellow counting line
-            cv2.line(frame, p1, p2, (0, 230, 255), 3, cv2.LINE_AA)
-            cv2.circle(frame, p1, 5, (0, 200, 255), -1)
-            cv2.circle(frame, p2, 5, (0, 200, 255), -1)
+            if id(line) in gate_regions:
+                # Crossing region: yellow outline (shaded in pass 1).
+                cv2.polylines(frame, [gate_regions[id(line)]], True, (0, 230, 255), 2, cv2.LINE_AA)
+            else:
+                # Bright yellow counting line
+                cv2.line(frame, p1, p2, (0, 230, 255), 3, cv2.LINE_AA)
+                cv2.circle(frame, p1, 5, (0, 200, 255), -1)
+                cv2.circle(frame, p2, 5, (0, 200, 255), -1)
 
             # Draw the selected movement direction arrow.
             if directions:

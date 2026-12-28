@@ -5,7 +5,9 @@ from sqlalchemy.orm import Session
 from typing import List
 from datetime import datetime
 
+from ..config import settings
 from ..database import get_db
+from ..vehicle_classes import class_catalog, is_legacy_config, normalize_class, parse_enabled_classes
 from ..models.ai_config import AIConfiguration
 from ..models.camera import Camera
 from ..models.user import User
@@ -27,6 +29,39 @@ def _parse_json_list(raw, field: str) -> list:
     return value
 
 router = APIRouter(prefix="", tags=["AI Configuration"])
+
+
+@router.get("/vehicle-classes")
+def list_vehicle_classes(current_user: User = Depends(get_current_user)):
+    """Vehicle types the detector can classify, for filters and the AI Studio class picker."""
+    return {"model": settings.AI_MODEL, "classes": class_catalog()}
+
+@router.get("/type-refiner")
+def type_refiner_status(current_user: User = Depends(get_current_user)):
+    """Vehicle type refiner: model in use, last training run, labelled examples collected."""
+    from collections import Counter
+    from ..config import CROPS_DIR, TRAINING_DIR
+    from ..ai_engine.type_refiner import read_status
+    from ..ai_engine.refiner_training import _read_labels
+    from ..ai_engine.refiner_scheduler import _last_run
+    from datetime import timedelta
+    status = read_status()
+    labels = _read_labels()
+    usable = Counter()
+    for row in labels.values():
+        if (row.get("crop") and (TRAINING_DIR / row["crop"]).is_file()) or (CROPS_DIR / f"{row['event_code']}.jpg").is_file():
+            usable[row["label"]] += 1
+    last = _last_run()
+    status.update(
+        labelled_total=len(labels),
+        labelled_by_type=dict(Counter(r["label"] for r in labels.values())),
+        usable_by_type=dict(usable),
+        min_per_type=settings.TYPE_REFINER_MIN_PER_CLASS,
+        refined_types=list(dict.fromkeys(
+            normalize_class(c) or c.strip().lower() for c in settings.TYPE_REFINER_CLASSES.split(",") if c.strip())),
+        next_run_after=(last + timedelta(hours=settings.TYPE_REFINER_TRAIN_HOURS)).isoformat() if last.year > 1 else None,
+    )
+    return status
 
 @router.get("/cameras/{camera_id}/configurations", response_model=List[AIConfigResponse])
 def list_camera_configurations(camera_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
@@ -70,7 +105,8 @@ def create_configuration_draft(
         iou_threshold=payload.iou_threshold,
         tracking_max_age=payload.tracking_max_age,
         deduplication_seconds=payload.deduplication_seconds,
-        enabled_classes=payload.enabled_classes,
+        model_name=settings.AI_MODEL,
+        enabled_classes=",".join(parse_enabled_classes(payload.enabled_classes)),
         regions_json=payload.regions_json,
         counting_lines_json=payload.counting_lines_json,
         counting_rules_json=payload.counting_rules_json
@@ -204,7 +240,10 @@ def _activate_config(db: Session, camera: Camera, config: AIConfiguration, user:
         processing_request(
             f"/internal/cameras/{camera.id}/config",
             method="POST",
-            payload={"version": config.version, "regions": regions, "counting_lines": lines, "rules": rules},
+            payload={"version": config.version, "regions": regions, "counting_lines": lines, "rules": rules,
+                     "enabled_classes": parse_enabled_classes(
+                         config.enabled_classes, legacy_config=is_legacy_config(config.model_name)),
+                     "confidence_threshold": config.confidence_threshold},
         )
     except Exception as e:
         # The worker picks the published config up on its next (re)start; record that the

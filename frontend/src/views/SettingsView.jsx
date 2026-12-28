@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import confetti from "canvas-confetti";
 import AccessRoleManagement from "../components/AccessRoleManagement";
+import TypeRefinerStatus from "../components/TypeRefinerStatus";
 
 export default function SettingsView({ currentTheme = "dark", onThemeChange, currentUser }) {
   const [savedMessage, setSavedMessage] = useState(false);
@@ -27,7 +28,7 @@ export default function SettingsView({ currentTheme = "dark", onThemeChange, cur
   const [settings, setSettings] = useState({
     timeZone: "Asia/Karachi",
     dateFormat: "YYYY-MM-DD HH:mm:ss",
-    modelName: "yolov8n.pt (Pre-trained + Fine-tuned Parking Classes)",
+    modelName: "YOLOE-26l open-vocabulary (car incl. SUV, jeep and pickups, van incl. buses, truck, bike, rickshaw)",
     defaultConf: 0.45,
     defaultIou: 0.50,
     trackingMaxAge: 30,
@@ -288,6 +289,15 @@ export default function SettingsView({ currentTheme = "dark", onThemeChange, cur
               />
             </div>
           </div>
+        </div>
+
+        {/* Section 1b: Site-trained vehicle type classifier */}
+        <div className="glass-panel p-4 md:p-6 space-y-4">
+          <div className="flex items-center gap-2 pb-3 border-b border-slate-800">
+            <Cpu className="w-4 h-4 text-orange-400" />
+            <h3 className="text-sm font-bold text-slate-100 uppercase tracking-wider">Vehicle Type Learning</h3>
+          </div>
+          <TypeRefinerStatus />
         </div>
 
         {/* Section 2: Video Evidence & Retention Policy */}

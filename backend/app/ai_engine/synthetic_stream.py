@@ -16,8 +16,8 @@ class SyntheticVehicle:
         self.vx = vx
         self.vy = vy
         self.plate = plate
-        self.width = 0.09 if v_class in ["bus", "truck"] else (0.04 if v_class == "motorcycle" else 0.07)
-        self.height = 0.14 if v_class in ["bus", "truck"] else (0.06 if v_class == "motorcycle" else 0.10)
+        self.width = 0.09 if v_class in ["bus", "truck"] else (0.04 if v_class in ["motorcycle", "bicycle"] else (0.055 if v_class == "rickshaw" else 0.07))
+        self.height = 0.14 if v_class in ["bus", "truck"] else (0.06 if v_class in ["motorcycle", "bicycle"] else (0.08 if v_class == "rickshaw" else 0.10))
         self.is_active = True
 
     def update(self):
@@ -50,7 +50,7 @@ class SyntheticCCTVStream:
         self.frame_count = 0
         
         # Vehicle types and colors
-        self.classes = ["car", "car", "car", "van", "motorcycle", "truck"]
+        self.classes = ["car", "car", "car", "car", "van", "motorcycle", "rickshaw", "truck"]
         self.colors = [
             (210, 210, 210), # Silver
             (30, 30, 30),    # Black

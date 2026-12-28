@@ -3,12 +3,15 @@ from sqlalchemy.orm import Session
 from typing import List, Optional
 from datetime import datetime
 
+from sqlalchemy import func
 from ..database import get_db
+from ..vehicle_classes import filter_values
 from ..models.vehicle_event import VehicleEvent
 from ..models.ticket import ParkingTicket
 from ..models.camera import Camera
 from ..models.user import User
-from ..schemas import EventResponse, EventReviewUpdate
+from ..schemas import EventResponse, EventReviewUpdate, VehicleTypeCorrection
+from ..services.classification_service import CorrectionError, correct_event_type
 from ..services.auth_service import get_current_user, require_role, apply_site_scope, ensure_site_access, should_mask_plates, mask_plate
 from ..services.audit_service import log_audit_event
 
@@ -45,7 +48,8 @@ def list_events(
     if direction:
         query = query.filter(VehicleEvent.direction == direction)
     if vehicle_class:
-        query = query.filter(VehicleEvent.vehicle_class == vehicle_class)
+        # One type or several, comma-separated ("car,suv").
+        query = query.filter(func.lower(VehicleEvent.vehicle_class).in_(filter_values(vehicle_class)))
     if review_status:
         query = query.filter(VehicleEvent.review_status == review_status)
 
@@ -110,3 +114,22 @@ def review_event(
     )
     cam = db.query(Camera).filter(Camera.id == e.camera_id).first()
     return _event_response(e, cam.name if cam else f"Camera #{e.camera_id}", current_user)
+
+
+@router.post("/{event_id}/correct-type")
+def correct_event_vehicle_type(
+    event_id: int,
+    payload: VehicleTypeCorrection,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(["Super Admin", "Administrator", "Site Manager", "Monitoring Operator", "Auditor"]))
+):
+    """Set the true vehicle type of a counted vehicle; reprices its unpaid ticket
+    and files the vehicle image as a training example."""
+    e = db.query(VehicleEvent).filter(VehicleEvent.id == event_id).first()
+    if not e:
+        raise HTTPException(status_code=404, detail="Vehicle event not found")
+    ensure_site_access(current_user, e.site_id)
+    try:
+        return correct_event_type(db, e, payload.vehicle_type, current_user)
+    except CorrectionError as ex:
+        raise HTTPException(status_code=400, detail=str(ex))

@@ -99,7 +99,8 @@ class WorkerManager:
 
     def update_camera_config(self, camera_id: int, version: int, regions: List[Dict],
                              counting_lines: List[Dict], rules: List[Dict],
-                             enabled_directions: List[str] = None):
+                             enabled_directions: List[str] = None,
+                             enabled_classes=None, confidence_threshold: Optional[float] = None):
         worker = self.get_worker(camera_id)
         if worker:
             worker.update_config(
@@ -107,7 +108,9 @@ class WorkerManager:
                 regions=regions,
                 counting_lines=counting_lines,
                 rules=rules,
-                enabled_directions=enabled_directions
+                enabled_directions=enabled_directions,
+                enabled_classes=enabled_classes,
+                confidence_threshold=confidence_threshold,
             )
 
     def get_all_health(self) -> Dict[int, Dict]:

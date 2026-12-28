@@ -8,6 +8,22 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { getMonitoringSummary, getCameras, getSites, CAMERA_BASE, mediaUrl } from "../api";
+import { VEHICLE_CLASSES, canonicalClass, vehicleLabel } from "../lib/vehicleClasses";
+
+// [label, key, count] for each vehicle type with tickets today, detector classes
+// first in their usual order, then any manually entered types.
+const ticketTypeRows = cam => {
+  const counts = {};
+  for (const [k, n] of Object.entries(cam.ticket_type_counts || {})) {
+    const key = canonicalClass(k);
+    counts[key] = (counts[key] || 0) + n;
+  }
+  const known = VEHICLE_CLASSES.filter(c => counts[c.key] > 0).map(c => [c.label, c.key, counts[c.key]]);
+  const extra = Object.keys(counts)
+    .filter(k => counts[k] > 0 && !VEHICLE_CLASSES.some(c => c.key === k))
+    .map(k => [vehicleLabel(k), k, counts[k]]);
+  return [...known, ...extra];
+};
 
 // True while this browser tab is visible. Live feeds and polling stop in hidden tabs, which
 // otherwise keep downloading video and use the server's upload bandwidth for nobody.
@@ -410,18 +426,15 @@ export default function LiveMonitoringView({
                           </tr>
                         </thead>
                         <tbody>
-                        {[
-                          ["Car", "car"],
-                          ["Bike", "motorcycle"],
-                          ["Van", "van"],
-                          ["Bus", "bus"],
-                          ["Truck", "truck"]
-                        ].map(([label, key]) => (
-                          <tr key={key} className="border-b border-white/10 last:border-0 text-white" title={`${label}: ${cam.ticket_type_counts?.[key] || 0} tickets`}>
+                        {ticketTypeRows(cam).map(([label, key, count]) => (
+                          <tr key={key} className="border-b border-white/10 last:border-0 text-white" title={`${label}: ${count} tickets`}>
                             <td className="py-0.5 font-medium">{label}</td>
-                            <td className="text-white-forced py-0.5 text-right font-mono text-xs font-extrabold">{cam.ticket_type_counts?.[key] || 0}</td>
+                            <td className="text-white-forced py-0.5 text-right font-mono text-xs font-extrabold">{count}</td>
                           </tr>
                         ))}
+                        {ticketTypeRows(cam).length === 0 && (
+                          <tr className="text-white/70"><td colSpan={2} className="py-0.5">No tickets yet</td></tr>
+                        )}
                         </tbody>
                       </table>
                     </div>
@@ -467,21 +480,18 @@ export default function LiveMonitoringView({
                     >
                       Today's tickets
                     </span>
-                    <div className="grid grid-cols-5 flex-1 min-w-0 text-center">
-                      {[
-                        ["Car", "car"],
-                        ["Bike", "motorcycle"],
-                        ["Van", "van"],
-                        ["Bus", "bus"],
-                        ["Truck", "truck"]
-                      ].map(([label, key]) => (
-                        <div key={key} className="min-w-0" title={`${label}: ${cam.ticket_type_counts?.[key] || 0} tickets`}>
-                          <p className={`text-[10px] leading-tight ${isLight ? "text-slate-500" : "text-slate-400"}`}>{label}</p>
+                    <div className="flex flex-1 min-w-0 gap-3 overflow-x-auto text-center">
+                      {ticketTypeRows(cam).map(([label, key, count]) => (
+                        <div key={key} className="shrink-0" title={`${label}: ${count} tickets`}>
+                          <p className={`text-[10px] leading-tight whitespace-nowrap ${isLight ? "text-slate-500" : "text-slate-400"}`}>{label}</p>
                           <p className={`font-mono text-xs font-extrabold leading-tight ${isLight ? "text-slate-800" : "text-slate-100"}`}>
-                            {cam.ticket_type_counts?.[key] || 0}
+                            {count}
                           </p>
                         </div>
                       ))}
+                      {ticketTypeRows(cam).length === 0 && (
+                        <p className={`text-[10px] self-center ${isLight ? "text-slate-500" : "text-slate-400"}`}>No tickets yet</p>
+                      )}
                     </div>
                   </div>
                 </div>

@@ -179,6 +179,20 @@ export const reviewEvent = (id, data) =>
     body: JSON.stringify(data),
   });
 
+// Set the true vehicle type: reprices the unpaid ticket and keeps the image for training.
+export const correctEventType = (id, vehicleType) =>
+  apiFetch(`/events/${id}/correct-type`, {
+    method: "POST",
+    body: JSON.stringify({ vehicle_type: vehicleType }),
+  });
+export const correctTicketType = (id, vehicleType) =>
+  apiFetch(`/tickets/${id}/correct-type`, {
+    method: "POST",
+    body: JSON.stringify({ vehicle_type: vehicleType }),
+  });
+
+export const getTypeRefinerStatus = () => apiFetch("/type-refiner");
+
 // Tickets & Reconciliation APIs
 export const getTickets = (params = {}) => {
   const query = new URLSearchParams(params).toString();
@@ -188,10 +202,20 @@ export const syncTickets = (siteId) =>
   apiFetch(siteId ? `/tickets/sync?site_id=${siteId}` : "/tickets/sync", {
     method: "POST",
   });
-export const getReconciliation = (siteId) =>
-  apiFetch(siteId ? `/reconciliation?site_id=${siteId}` : "/reconciliation");
-export const runReconciliation = (siteId) =>
-  apiFetch(siteId ? `/reconciliation/run?site_id=${siteId}` : "/reconciliation/run", {
+// The AI check covers a date range (local dates, both inclusive; the server
+// defaults to today) so it stays fast as the ticket history grows.
+const reconciliationQuery = (siteId, startDate, endDate) => {
+  const params = new URLSearchParams();
+  if (siteId) params.set("site_id", siteId);
+  if (startDate) params.set("start_date", startDate);
+  if (endDate) params.set("end_date", endDate);
+  const qs = params.toString();
+  return qs ? `?${qs}` : "";
+};
+export const getReconciliation = (siteId, startDate, endDate) =>
+  apiFetch(`/reconciliation${reconciliationQuery(siteId, startDate, endDate)}`);
+export const runReconciliation = (siteId, startDate, endDate) =>
+  apiFetch(`/reconciliation/run${reconciliationQuery(siteId, startDate, endDate)}`, {
     method: "POST",
   });
 

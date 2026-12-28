@@ -32,6 +32,22 @@ def line_segments_intersect(A: Tuple[float, float], B: Tuple[float, float],
     """Check if line segment AB intersects CD."""
     return (ccw(A, C, D) != ccw(B, C, D)) and (ccw(A, B, C) != ccw(A, B, D))
 
+def segment_crosses_polygon(a: Tuple[float, float], b: Tuple[float, float],
+                            polygon: List[Dict[str, float]]) -> bool:
+    """True if segment ab cuts through the polygon (used when a vehicle jumps over a
+    crossing region between two frames, both ends outside it)."""
+    n = len(polygon)
+    hits = 0
+    for i in range(n):
+        c = (polygon[i]["x"], polygon[i]["y"])
+        d = (polygon[(i + 1) % n]["x"], polygon[(i + 1) % n]["y"])
+        if line_segments_intersect(a, b, c, d):
+            hits += 1
+            if hits >= 2:
+                return True
+    return False
+
+
 def classify_movement_direction(p_prev: Tuple[float, float], p_curr: Tuple[float, float],
                                 line_p1: Tuple[float, float], line_p2: Tuple[float, float]) -> str:
     """

@@ -12,6 +12,9 @@ import {
   ExternalLink,
 } from "lucide-react";
 import confetti from "canvas-confetti";
+import { VEHICLE_CLASSES, canonicalClass, vehicleLabel } from "../lib/vehicleClasses";
+import CorrectVehicleType from "../components/CorrectVehicleType";
+import HourlyTrendChart, { hourLabel } from "../components/HourlyTrendChart";
 import {
   getTickets,
   getReconciliation,
@@ -21,6 +24,11 @@ import {
   connectWebSocket,
   evidenceUrl
 } from "../api";
+
+const OTHER_TYPE = "__other__";
+const KNOWN_TYPES = new Set(VEHICLE_CLASSES.map(c => c.key));
+// Types the detector does not report (bicycle) only show when older tickets have them.
+const DETECTABLE_KEYS = new Set(VEHICLE_CLASSES.filter(c => c.detectable).map(c => c.key));
 
 const getPakistanDate = () =>
   new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Karachi" }).format(new Date());
@@ -36,6 +44,8 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
   const [search, setSearch] = useState("");
   const [selectedSiteFilter, setSelectedSiteFilter] = useState(selectedSiteId || "");
   const [vehicleTypeFilter, setVehicleTypeFilter] = useState("");
+  const [directionFilter, setDirectionFilter] = useState("");
+  const [hourFilter, setHourFilter] = useState("");
   const [startDate, setStartDate] = useState(getPakistanDate);
   const [endDate, setEndDate] = useState(getPakistanDate);
   const [showAiDrawer, setShowAiDrawer] = useState(false);
@@ -49,6 +59,8 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
     ...(selectedSiteFilter ? { site_id: selectedSiteFilter } : {}),
     ...(search ? { search } : {}),
     ...(vehicleTypeFilter ? { vehicle_type: vehicleTypeFilter } : {}),
+    ...(directionFilter ? { ticket_type: directionFilter } : {}),
+    ...(hourFilter !== "" ? { hour: hourFilter } : {}),
     ...(startDate ? { start_date: startDate } : {}),
     ...(endDate ? { end_date: endDate } : {}),
     limit: pageSize === 0 ? 0 : pageSize + 1,
@@ -73,30 +85,43 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
     }
   };
 
-  const loadMetadata = async () => {
+  const loadSites = async () => {
     try {
       const sts = await getSites();
       setSites(sts);
     } catch (e) {
       console.error("Failed to load parking sites", e);
     }
+  };
+
+  // The AI check summary covers the dates chosen on the page (the server caches it
+  // briefly and runs one check at a time), so it is fetched only when the site or
+  // dates change, not after every correction.
+  const loadReconciliation = async () => {
     try {
-      const recon = await getReconciliation(selectedSiteFilter || null);
+      const recon = await getReconciliation(selectedSiteFilter || null, startDate || null, endDate || null);
+      if (recon?.busy && reconciliation) return; // another check is running: keep what is shown
       setReconciliation(recon);
     } catch (e) {
       console.error("Failed to load ticket reconciliation", e);
     }
   };
 
+  const loadMetadata = () => Promise.all([loadSites(), loadReconciliation()]);
+
   const loadData = () => Promise.all([loadTickets(), loadMetadata()]);
 
   useEffect(() => {
     loadTickets();
-  }, [selectedSiteFilter, search, vehicleTypeFilter, startDate, endDate, page, pageSize]);
+  }, [selectedSiteFilter, search, vehicleTypeFilter, directionFilter, hourFilter, startDate, endDate, page, pageSize]);
 
   useEffect(() => {
-    loadMetadata();
+    loadSites();
   }, [selectedSiteFilter]);
+
+  useEffect(() => {
+    loadReconciliation();
+  }, [selectedSiteFilter, startDate, endDate]);
 
   useEffect(() => {
     const ws = connectWebSocket(msg => {
@@ -110,12 +135,13 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
   const handleRunReconciliation = async () => {
     setReconciling(true);
     try {
-      const res = await runReconciliation(selectedSiteFilter || null);
+      const res = await runReconciliation(selectedSiteFilter || null, startDate || null, endDate || null);
       setReconciliation(res.results);
       confetti({ particleCount: 50, spread: 45 });
-      loadData();
+      loadTickets();
     } catch (e) {
       console.error(e);
+      window.alert(e?.message || "The AI check could not run. Please try again in a moment.");
     } finally {
       setReconciling(false);
     }
@@ -153,13 +179,16 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
     (ticket.ticket_type || (ticket.exit_time ? "Exit" : "Entrance")).toLowerCase() === "exit"
   ).length;
   const filteredFeeTotal = filteredTickets.reduce((total, ticket) => total + (Number(ticket.amount) || 0), 0);
+  // Every detector class, plus "Other" for manually entered types, so the
+  // breakdown always adds up to the ticket total.
   const vehicleTypeLabels = [
-    ["Car", "car", "#22b8d2"],
-    ["Bike", "motorcycle", "#a78bfa"],
-    ["Truck", "truck", "#fb5c83"],
-    ["Bus", "bus", "#fbbf24"],
-    ["Van", "van", "#27745f"]
+    ...VEHICLE_CLASSES.map(({ label, key, color }) => [label, key, color]),
+    ["Other", OTHER_TYPE, "#64748b"]
   ];
+  const ticketTypeKey = ticket => {
+    const key = canonicalClass(ticket.vehicle_type || "car");
+    return KNOWN_TYPES.has(key) ? key : OTHER_TYPE;
+  };
   const getTicketDirection = ticket =>
     (ticket.ticket_type || (ticket.exit_time ? "Exit" : "Entrance")).toLowerCase() === "exit"
       ? "Exit"
@@ -172,9 +201,10 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
     return {
       total: directionTickets.length,
       types: vehicleTypeLabels.map(([label, key, color]) => ({
+        key,
         label,
         color,
-        count: directionTickets.filter(ticket => (ticket.vehicle_type || "car").toLowerCase() === key).length
+        count: directionTickets.filter(ticket => ticketTypeKey(ticket) === key).length
       }))
     };
   };
@@ -191,6 +221,8 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
       ["Site", selectedSiteName || "All Sites"],
       ["Date from", startDate || "All dates"],
       ["Date to", endDate || "All dates"],
+      ["Hour", hourFilter !== "" ? hourLabel(Number(hourFilter)) : "All 24 hours"],
+      ["Direction", directionFilter === "exit" ? "Exit vehicles" : directionFilter === "entrance" ? "Entry vehicles" : "All vehicles"],
       ["Total tickets", filteredTickets.length],
       ["Entrance tickets", filteredTickets.length - exitTicketCount],
       ["Exit tickets", exitTicketCount],
@@ -207,7 +239,7 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
       ...filteredTickets.map(ticket => [
         ticket.ticket_number,
         ticket.vehicle_registration || "N/A",
-        (ticket.vehicle_type || "car").toLowerCase() === "motorcycle" ? "Bike" : ticket.vehicle_type || "car",
+        vehicleLabel(ticket.vehicle_type),
         ticket.site_name || sites.find(site => Number(site.id) === Number(ticket.site_id))?.name || `Site #${ticket.site_id}`,
         formatDate(ticket.entry_time),
         getTicketDirection(ticket),
@@ -337,10 +369,42 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
             }`}
           >
             <option value="">All Vehicle Types</option>
-            <option value="car">Car</option>
-            <option value="motorcycle">Bike</option>
-            <option value="van">Van</option>
-            <option value="truck">Truck</option>
+            {VEHICLE_CLASSES.map(({ key, label }) => (
+              <option key={key} value={key}>{label}</option>
+            ))}
+          </select>
+
+          {/* Entry / Exit Filter */}
+          <select
+            value={directionFilter}
+            onChange={e => { setDirectionFilter(e.target.value); setPage(0); }}
+            aria-label="Filter tickets by entry or exit"
+            className={`max-sm:w-full max-sm:min-w-0 max-sm:min-h-9 px-2.5 py-1.5 rounded-lg border text-xs font-semibold focus:outline-none cursor-pointer ${
+              isLight
+                ? "bg-slate-50 text-slate-700 border-slate-200"
+                : "bg-slate-800 text-slate-300 border-slate-700"
+            }`}
+          >
+            <option value="">All Vehicles</option>
+            <option value="entrance">Entry Vehicles</option>
+            <option value="exit">Exit Vehicles</option>
+          </select>
+
+          {/* Hour Filter */}
+          <select
+            value={hourFilter}
+            onChange={e => { setHourFilter(e.target.value); setPage(0); }}
+            aria-label="Filter tickets by hour of the day"
+            className={`max-sm:w-full max-sm:min-w-0 max-sm:min-h-9 px-2.5 py-1.5 rounded-lg border text-xs font-semibold focus:outline-none cursor-pointer ${
+              isLight
+                ? "bg-slate-50 text-slate-700 border-slate-200"
+                : "bg-slate-800 text-slate-300 border-slate-700"
+            }`}
+          >
+            <option value="">All 24 Hours</option>
+            {Array.from({ length: 24 }, (_, h) => (
+              <option key={h} value={String(h)}>{hourLabel(h)}</option>
+            ))}
           </select>
 
           <label className="flex min-w-0 max-sm:flex-col max-sm:items-stretch items-center gap-1.5 max-sm:gap-1 text-[10px] font-semibold text-slate-500">
@@ -366,12 +430,14 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
             />
           </label>
 
-          {(search || selectedSiteFilter || vehicleTypeFilter || startDate || endDate) && (
+          {(search || selectedSiteFilter || vehicleTypeFilter || directionFilter || hourFilter !== "" || startDate || endDate) && (
             <button
               onClick={() => {
                 setSearch("");
                 setSelectedSiteFilter("");
                 setVehicleTypeFilter("");
+                setDirectionFilter("");
+                setHourFilter("");
                 setStartDate(getPakistanDate());
                 setEndDate(getPakistanDate());
                 setPage(0);
@@ -414,6 +480,14 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
             <span className="text-xs text-slate-500">Time window: ±10 mins</span>
           </div>
 
+          {reconciliation?.start_date && (
+            <p className="text-[11px] text-slate-500">
+              AI check for {reconciliation.start_date === reconciliation.end_date
+                ? reconciliation.start_date
+                : `${reconciliation.start_date} to ${reconciliation.end_date}`}
+              {reconciliation.busy ? " · another check is running, showing the last result" : ""}
+            </p>
+          )}
           {reconciliation && (
             <div className="grid grid-cols-2 md:grid-cols-4 gap-2 pt-1 text-center">
               <div className="bg-white dark:bg-slate-950 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
@@ -512,24 +586,47 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
                     </span>
                   </div>
                 </div>
-                <div className="min-w-0 flex-1 space-y-1.5">
-                {breakdown.types.map(({ label, count, color }) => {
-                  const share = breakdown.total ? Math.round(count / breakdown.total * 100) : 0;
+                {(() => {
+                  // Types with tickets first (most first), then the rest dimmed;
+                  // each column reads top to bottom.
+                  const rows = breakdown.types
+                    .filter(({ key, count }) => count > 0 || DETECTABLE_KEYS.has(key))
+                    .sort((a, b) => b.count - a.count);
+                  const half = Math.ceil(rows.length / 2);
+                  const renderRow = ({ label, count, color }) => {
+                    const share = breakdown.total ? Math.round(count / breakdown.total * 100) : 0;
+                    return (
+                      <div key={label} className={`flex items-center gap-2 text-[11px] ${count === 0 ? "opacity-40" : ""}`}>
+                        <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: color }} />
+                        <span className={`min-w-0 flex-1 truncate ${isLight ? "text-slate-700" : "text-slate-200"}`}>{label}</span>
+                        <span className={`w-6 sm:w-8 text-right font-bold tabular-nums ${isLight ? "text-slate-900" : "text-white"}`}>{count}</span>
+                        <span className={`w-8 sm:w-9 text-right tabular-nums ${isLight ? "text-slate-500" : "text-slate-400"}`}>{share}%</span>
+                      </div>
+                    );
+                  };
                   return (
-                    <div key={label} className={`flex items-center gap-2 text-[11px] ${count === 0 ? "opacity-40" : ""}`}>
-                      <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: color }} />
-                      <span className={`min-w-0 flex-1 truncate ${isLight ? "text-slate-700" : "text-slate-200"}`}>{label}</span>
-                      <span className={`w-6 sm:w-8 text-right font-bold tabular-nums ${isLight ? "text-slate-900" : "text-white"}`}>{count}</span>
-                      <span className={`w-8 sm:w-9 text-right tabular-nums ${isLight ? "text-slate-500" : "text-slate-400"}`}>{share}%</span>
+                    <div className="min-w-0 flex-1 grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 max-w-md">
+                      <div className="min-w-0 space-y-1.5">{rows.slice(0, half).map(renderRow)}</div>
+                      <div className="min-w-0 space-y-1.5">{rows.slice(half).map(renderRow)}</div>
                     </div>
                   );
-                })}
-                </div>
+                })()}
               </div>
             </section>
           );
         })}
       </div>
+
+      {/* Hourly trend (all hours, or 5-minute steps inside the selected hour) */}
+      <HourlyTrendChart
+        tickets={filteredTickets}
+        getDirection={getTicketDirection}
+        hour={hourFilter}
+        direction={directionFilter}
+        multiDay={!startDate || !endDate || startDate !== endDate}
+        isLight={isLight}
+        onSelectHour={h => { setHourFilter(h); setPage(0); }}
+      />
 
       {/* 4. CLEAN DATA TABLE */}
       <div
@@ -621,7 +718,7 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
                       <span className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
                         isLight ? "border-slate-200 bg-slate-50 text-slate-700" : "border-slate-700 bg-slate-800 text-slate-300"
                       }`}>
-                        {(t.vehicle_type || "car").toLowerCase() === "motorcycle" ? "Bike" : t.vehicle_type || "car"}
+                        {vehicleLabel(t.vehicle_type)}
                       </span>
                     </div>
                     <p className={`mt-1.5 truncate text-[11px] ${isLight ? "text-slate-600" : "text-slate-300"}`}>
@@ -714,7 +811,7 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
                         </div>
                       </td>
                       <td className={`text-xs font-semibold uppercase ${isLight ? "text-slate-700" : "text-slate-300"}`}>
-                        {(t.vehicle_type || "car").toLowerCase() === "motorcycle" ? "Bike" : t.vehicle_type || "car"}
+                        {vehicleLabel(t.vehicle_type)}
                       </td>
                       <td className={`text-xs ${isLight ? "text-slate-700" : "text-slate-300"}`}>
                         {t.site_name || siteObj?.name || `Site #${t.site_id}`}
@@ -844,7 +941,7 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
               <div className={`p-2.5 rounded-lg border ${isLight ? "bg-slate-50 border-slate-200" : "bg-slate-800/60 border-slate-700/60"}`}>
                 <span className="text-[10px] text-slate-500 block uppercase font-semibold">Vehicle Type</span>
                 <span className="font-semibold text-slate-800 dark:text-slate-200 capitalize">
-                  {selectedTicketForImage.vehicle_type || "Car"}
+                  {vehicleLabel(selectedTicketForImage.vehicle_type)}
                 </span>
               </div>
               <div className={`p-2.5 rounded-lg border ${isLight ? "bg-slate-50 border-slate-200" : "bg-slate-800/60 border-slate-700/60"}`}>
@@ -859,6 +956,21 @@ export default function ParkingTicketsView({ selectedSiteId, currentTheme = "dar
                   PKR {selectedTicketForImage.amount?.toFixed(2) || "0.00"}
                 </span>
               </div>
+            </div>
+
+            <div className="mt-3">
+              <CorrectVehicleType
+                ticketId={selectedTicketForImage.id}
+                currentType={selectedTicketForImage.vehicle_type}
+                onCorrected={res => {
+                  setSelectedTicketForImage(t => t && ({
+                    ...t,
+                    vehicle_type: res.vehicle_class,
+                    amount: res.ticket ? res.ticket.amount : t.amount,
+                  }));
+                  loadTickets();
+                }}
+              />
             </div>
 
             {/* Actions Footer */}

@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { getReports, exportReportCsv, getCameras } from "../api";
 import TablePagination from "../components/TablePagination";
+import { VEHICLE_CLASSES, emptyClassCounts } from "../lib/vehicleClasses";
 
 const formatDateInput = date => {
   const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
@@ -59,7 +60,7 @@ export default function AnalyticsReportsView({ selectedSiteId, onSelectSite, sit
   };
 
   const dirBreakdown = reports?.direction_breakdown || { Forward: 0, Backward: 0, Left: 0, Right: 0 };
-  const classBreakdown = reports?.class_breakdown || { car: 0, motorcycle: 0, van: 0, truck: 0, bus: 0 };
+  const classBreakdown = reports?.class_breakdown || emptyClassCounts();
   const hourly = reports?.hourly_distribution || new Array(24).fill(0);
   const maxHourly = Math.max(...hourly, 1);
   const peakHour = hourly.indexOf(maxHourly);
@@ -242,13 +243,9 @@ export default function AnalyticsReportsView({ selectedSiteId, onSelectSite, sit
             Vehicle Class Distribution
           </h3>
           <div className="space-y-3 pt-2">
-            {[
-              { label: "Passenger Cars / Sedans", count: classBreakdown.car, color: "bg-cyan-500" },
-              { label: "Delivery Vans / Mini-Trucks", count: classBreakdown.van, color: "bg-indigo-500" },
-              { label: "Bikes / 2-Wheelers", count: classBreakdown.motorcycle, color: "bg-teal-500" },
-              { label: "Heavy Trucks", count: classBreakdown.truck, color: "bg-orange-500" },
-              { label: "Buses / Coaster", count: classBreakdown.bus, color: "bg-rose-500" }
-            ].map(item => {
+            {VEHICLE_CLASSES.map(({ key, label, bar }) => ({
+              label, count: classBreakdown[key] || 0, color: bar
+            })).map(item => {
               const total = reports?.total_vehicles || 1;
               const pct = Math.round((item.count / total) * 100);
               return (

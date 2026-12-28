@@ -8,6 +8,8 @@ import {
   FileText
 } from "lucide-react";
 import { getEvents, reviewEvent, getCameras, evidenceUrl } from "../api";
+import { VEHICLE_CLASSES, vehicleLabel } from "../lib/vehicleClasses";
+import CorrectVehicleType from "../components/CorrectVehicleType";
 
 export default function VehicleEventsView({ selectedSiteId }) {
   const [events, setEvents] = useState([]);
@@ -145,11 +147,9 @@ export default function VehicleEventsView({ selectedSiteId }) {
               className="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none"
             >
               <option value="">All Classes</option>
-              <option value="car">Car</option>
-              <option value="van">Van</option>
-              <option value="motorcycle">Bike</option>
-              <option value="truck">Truck</option>
-              <option value="bus">Bus</option>
+              {VEHICLE_CLASSES.map(({ key, label }) => (
+                <option key={key} value={key}>{label}</option>
+              ))}
             </select>
           </div>
 
@@ -210,7 +210,7 @@ export default function VehicleEventsView({ selectedSiteId }) {
                     <td>
                       <span className="capitalize font-bold text-slate-300 flex items-center gap-1.5">
                         <Car className="w-3.5 h-3.5 text-slate-400" />
-                        {(ev.vehicle_class || "").toLowerCase() === "motorcycle" ? "Bike" : ev.vehicle_class}
+                        {vehicleLabel(ev.vehicle_class)}
                       </span>
                     </td>
                     <td className="font-mono text-slate-400">#{ev.tracking_id}</td>
@@ -319,7 +319,7 @@ export default function VehicleEventsView({ selectedSiteId }) {
                   </div>
                   <div className="flex justify-between text-slate-400">
                     <span>Detection Model:</span>
-                    <span className="font-mono text-cyan-400">YOLOv8n ({Math.round(inspectedEvent.confidence*100)}% conf)</span>
+                    <span className="font-mono text-cyan-400">YOLOE {vehicleLabel(inspectedEvent.vehicle_class)} ({Math.round(inspectedEvent.confidence*100)}% conf)</span>
                   </div>
                   <div className="flex justify-between text-slate-400">
                     <span>Movement Direction:</span>
@@ -330,6 +330,15 @@ export default function VehicleEventsView({ selectedSiteId }) {
 
               {/* Review & Annotation Form */}
               <div className="space-y-4">
+                <CorrectVehicleType
+                  eventId={inspectedEvent.id}
+                  currentType={inspectedEvent.vehicle_class}
+                  onCorrected={res => {
+                    setReviewStatus(res.changed ? "Incorrect Classification" : "Reviewed");
+                    loadEvents();
+                  }}
+                />
+
                 <div>
                   <label className="text-xs font-bold text-slate-300 block mb-1.5">Audit Review Status</label>
                   <select
@@ -356,7 +365,7 @@ export default function VehicleEventsView({ selectedSiteId }) {
                 </div>
 
                 <div className="p-3 rounded-lg bg-cyan-950/40 border border-cyan-500/30 text-[11px] text-cyan-200">
-                  Per PRD Section 9: Original AI event detections are immutable. Review annotations and status updates are recorded in audit history.
+                  Review annotations, status updates and vehicle-type corrections are recorded in audit history, including the type the AI originally detected.
                 </div>
 
                 <div className="flex justify-end gap-3 pt-2">

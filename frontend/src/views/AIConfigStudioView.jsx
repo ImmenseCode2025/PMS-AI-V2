@@ -28,6 +28,35 @@ import {
   ArrowUpDown,
   Compass
 } from "lucide-react";
+import { DETECTABLE_CLASSES, DEFAULT_ENABLED_CLASSES, canonicalClass } from "../lib/vehicleClasses";
+
+// Detection zones get 8 handles (corners + edge midpoints) so they can follow a
+// curved or angled driveway. A 4-point zone is given midpoints, which keeps its
+// shape; zones with any other point count (hand-drawn) and ignore areas are left as-is.
+const withEdgeMidpoints = points => (points?.length === 4
+  ? points.flatMap((p, i) => {
+      const next = points[(i + 1) % 4];
+      return [p, { x: (p.x + next.x) / 2, y: (p.y + next.y) / 2 }];
+    })
+  : points);
+const toEightPointZone = region => (region.type === "exclusion"
+  ? region
+  : { ...region, points: withEdgeMidpoints(region.points) });
+
+// Mirrors parse_enabled_classes in backend/app/vehicle_classes.py: a config saved
+// before YOLOE (non-YOLOE model_name) with the old five-class default runs with
+// the new default set, so show that.
+// The old default set, as it reads today (bus is read as van), sorted.
+const LEGACY_DEFAULT_CLASSES = ["car", "motorcycle", "truck", "van"];
+const loadEnabledClasses = config => {
+  const known = new Set(DETECTABLE_CLASSES.map(c => c.key));
+  const keys = [...new Set(String(config.enabled_classes || "").split(",").map(canonicalClass).filter(k => known.has(k)))];
+  const isLegacy = !String(config.model_name || "").toLowerCase().includes("yoloe");
+  if (!keys.length || (isLegacy && [...keys].sort().join() === LEGACY_DEFAULT_CLASSES.join())) return DEFAULT_ENABLED_CLASSES;
+  // Mirrors with_bus_truck: Van used to detect trucks too.
+  if (keys.includes("van") && !keys.includes("truck") && !keys.includes("bus")) return [...keys, "truck"];
+  return keys;
+};
 import confetti from "canvas-confetti";
 import {
   getCameras,
@@ -115,6 +144,50 @@ function pointInPolygon(x, y, points) {
 // cancels that vehicle's count (e.g. a car that entered and reversed out).
 const isNegationGate = line => line?.gate_type === "negation";
 
+// Gates are crossing regions: a vehicle counts as soon as it is anywhere in the
+// region and has moved a short distance in the gate's direction (backend:
+// tracker._region_motion_direction). Each gate keeps p1 -> p2 as a hidden axis
+// through the region's centre; it anchors the direction arrow and gives
+// Forward/Backward their meaning, exactly as for the old line gates.
+const GATE_HALF_DEPTH_PX = 34;
+const isRegionGate = line => Array.isArray(line?.points) && line.points.length >= 3;
+
+// 8-point band (corners + edge midpoints) around a p1 -> p2 axis, in canvas pixels.
+function gateBandPoints(p1, p2) {
+  const ax = p1.x * CANVAS_W, ay = p1.y * CANVAS_H;
+  const bx = p2.x * CANVAS_W, by = p2.y * CANVAS_H;
+  const len = Math.hypot(bx - ax, by - ay) || 1;
+  const nx = -(by - ay) / len * GATE_HALF_DEPTH_PX;
+  const ny = (bx - ax) / len * GATE_HALF_DEPTH_PX;
+  const mx = (ax + bx) / 2, my = (ay + by) / 2;
+  const pt = (x, y) => ({ x: clamp01(x / CANVAS_W), y: clamp01(y / CANVAS_H) });
+  return [
+    pt(ax - nx, ay - ny), pt(mx - nx, my - ny), pt(bx - nx, by - ny), pt(bx, by),
+    pt(bx + nx, by + ny), pt(mx + nx, my + ny), pt(ax + nx, ay + ny), pt(ax, ay)
+  ];
+}
+
+// Old line gates (and newly created ones) become a band of the same position and direction.
+const toRegionGate = line => (isRegionGate(line) ? line : { ...line, points: gateBandPoints(line.p1, line.p2) });
+
+// Re-centre the hidden axis on the region after it is reshaped, keeping its
+// orientation (so the counting direction does not change) and spanning the region.
+function syncGateAxis(line) {
+  if (!isRegionGate(line)) return line;
+  const ax = line.p1.x * CANVAS_W, ay = line.p1.y * CANVAS_H;
+  const bx = line.p2.x * CANVAS_W, by = line.p2.y * CANVAS_H;
+  const len = Math.hypot(bx - ax, by - ay);
+  const [tx, ty] = len ? [(bx - ax) / len, (by - ay) / len] : [1, 0];
+  const pts = line.points.map(p => [p.x * CANVAS_W, p.y * CANVAS_H]);
+  const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length;
+  const cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+  const proj = pts.map(([x, y]) => (x - cx) * tx + (y - cy) * ty);
+  const lo = Math.min(...proj), hi = Math.max(...proj);
+  if (hi - lo < 1) return line;
+  const at = d => ({ x: clamp01((cx + tx * d) / CANVAS_W), y: clamp01((cy + ty * d) / CANVAS_H) });
+  return { ...line, p1: at(lo), p2: at(hi) };
+}
+
 const GATE_DIRECTION_OPTIONS = [
   { key: "Up", Icon: ArrowUp },
   { key: "Down", Icon: ArrowDown },
@@ -139,7 +212,7 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
   const [confidence, setConfidence] = useState(0.45);
   const [iouThreshold, setIouThreshold] = useState(0.50);
   const [dedupSeconds, setDedupSeconds] = useState(3.0);
-  const [enabledClasses, setEnabledClasses] = useState(["car", "motorcycle", "van", "bus", "truck"]);
+  const [enabledClasses, setEnabledClasses] = useState(DEFAULT_ENABLED_CLASSES);
 
   // Geometric entities in normalized coordinates (0-1)
   const [regions, setRegions] = useState([]);
@@ -261,11 +334,11 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
         setConfidence(published.confidence_threshold);
         setIouThreshold(published.iou_threshold);
         setDedupSeconds(published.deduplication_seconds);
-        setEnabledClasses(published.enabled_classes.split(",").map(s => s.trim()));
+        setEnabledClasses(loadEnabledClasses(published));
 
         try {
-          setRegions(JSON.parse(published.regions_json || "[]"));
-          setCountingLines(JSON.parse(published.counting_lines_json || "[]"));
+          setRegions(JSON.parse(published.regions_json || "[]").map(toEightPointZone));
+          setCountingLines(JSON.parse(published.counting_lines_json || "[]").map(toRegionGate));
           setCountingRules(JSON.parse(published.counting_rules_json || "[]"));
         } catch (e) {
           console.error("Config JSON parse error", e);
@@ -314,7 +387,7 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
 
     const gateLine = {
       id: `line_${Date.now()}_gate`,
-      name: "Gate Line 1 (Inbound Entry)",
+      name: "Gate 1 (Inbound Entry)",
       direction_mode: "Forward",
       p1: { x: 0.24, y: 0.60 },
       p2: { x: 0.76, y: 0.60 },
@@ -329,8 +402,8 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
       vehicle_classes: enabledClasses
     };
 
-    setRegions([entryZone]);
-    setCountingLines([gateLine]);
+    setRegions([toEightPointZone(entryZone)]);
+    setCountingLines([toRegionGate(gateLine)]);
     setCountingRules([rule]);
     setSelectedEntity({ type: "line", id: gateLine.id });
     setActiveTool("select");
@@ -387,8 +460,8 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
       }
     ];
 
-    setRegions([fullZone]);
-    setCountingLines([inLine, outLine]);
+    setRegions([toEightPointZone(fullZone)]);
+    setCountingLines([toRegionGate(inLine), toRegionGate(outLine)]);
     setCountingRules(rules);
     setSelectedEntity({ type: "line", id: inLine.id });
     setActiveTool("select");
@@ -423,7 +496,7 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
     const id = `line_${Date.now()}`;
     const name = negation
       ? `Negation Gate ${countingLines.filter(isNegationGate).length + 1}`
-      : `Gate Line ${countingLines.filter(l => !isNegationGate(l)).length + 1}`;
+      : `Gate ${countingLines.filter(l => !isNegationGate(l)).length + 1}`;
     const newLine = {
       id,
       name,
@@ -441,13 +514,13 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
       action: negation ? "Cancel Vehicle Count" : "Increment Inbound Count",
       vehicle_classes: enabledClasses
     };
-    setCountingLines(prev => [...prev, newLine]);
+    setCountingLines(prev => [...prev, toRegionGate(newLine)]);
     setCountingRules(prev => [...prev, newRule]);
     setSelectedEntity({ type: "line", id });
     setActiveTool("select");
     setStatusMessage(negation
       ? `Added "${name}". Vehicles crossing it in the arrow's direction take one off the count.`
-      : `Added "${name}". Drag the pink handle or either rose arc-end point to rotate its 180° movement angle.`);
+      : `Added "${name}". Vehicles in it moving in the arrow's direction are counted. Drag its 8 handles to fit the lane; drag the pink handle to change the direction.`);
   };
 
   const setGateType = (lineId, gateType) => {
@@ -469,10 +542,10 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
         { x: 0.25, y: 0.80 }
       ]
     };
-    setRegions(prev => [...prev, newZone]);
+    setRegions(prev => [...prev, toEightPointZone(newZone)]);
     setSelectedEntity({ type: "region", id });
     setActiveTool("select");
-    setStatusMessage(`Added "${name}". Drag the 4 corner handles to fit your driveway.`);
+    setStatusMessage(`Added "${name}". Drag any of the 8 handles to fit your driveway.`);
   };
 
   const handleAddExclusionArea = () => {
@@ -701,6 +774,25 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
       const dx = p2x - p1x;
       const dy = p2y - p1y;
       const len = Math.hypot(dx, dy);
+      const regionGate = isRegionGate(line);
+
+      // Crossing region: shaded band (dashed red for a negation gate).
+      if (regionGate) {
+        const pts = line.points;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x * width, pts[0].y * height);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x * width, pts[i].y * height);
+        ctx.closePath();
+        ctx.fillStyle = negation
+          ? (isSelected ? "rgba(239, 68, 68, 0.30)" : "rgba(239, 68, 68, 0.18)")
+          : (isSelected ? "rgba(245, 158, 11, 0.32)" : "rgba(245, 158, 11, 0.18)");
+        ctx.fill();
+        ctx.strokeStyle = isSelected ? "#ffffff" : gateColor;
+        ctx.lineWidth = isSelected ? 3.5 : 2.5;
+        if (negation) ctx.setLineDash([12, 6]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
 
       if (len > 0) {
         const coverageDirections = getGateCoverageDirections(line, width, height);
@@ -776,7 +868,7 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
       }
 
       // Glow outline if selected
-      if (isSelected) {
+      if (isSelected && !regionGate) {
         ctx.beginPath();
         ctx.moveTo(p1x, p1y);
         ctx.lineTo(p2x, p2y);
@@ -785,26 +877,39 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
         ctx.stroke();
       }
 
-      // Main Gate Line
-      ctx.beginPath();
-      ctx.moveTo(p1x, p1y);
-      ctx.lineTo(p2x, p2y);
-      ctx.strokeStyle = gateColor;
-      ctx.lineWidth = 4;
-      if (negation) ctx.setLineDash([12, 6]);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // End points (Interactive Drag Handles)
-      [line.p1, line.p2].forEach((p, idx) => {
+      if (regionGate) {
+        // Region handles (corners + edge midpoints) reshape the crossing region.
+        line.points.forEach(p => {
+          ctx.beginPath();
+          ctx.arc(p.x * width, p.y * height, isSelected ? 10 : 8, 0, 2 * Math.PI);
+          ctx.fillStyle = gateColor;
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+        });
+      } else {
+        // Main Gate Line
         ctx.beginPath();
-        ctx.arc(p.x * width, p.y * height, isSelected ? 13 : 11, 0, 2 * Math.PI);
-        ctx.fillStyle = idx === 0 ? "#10b981" : gateColor;
-        ctx.fill();
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = 2.5;
+        ctx.moveTo(p1x, p1y);
+        ctx.lineTo(p2x, p2y);
+        ctx.strokeStyle = gateColor;
+        ctx.lineWidth = 4;
+        if (negation) ctx.setLineDash([12, 6]);
         ctx.stroke();
-      });
+        ctx.setLineDash([]);
+
+        // End points (Interactive Drag Handles)
+        [line.p1, line.p2].forEach((p, idx) => {
+          ctx.beginPath();
+          ctx.arc(p.x * width, p.y * height, isSelected ? 13 : 11, 0, 2 * Math.PI);
+          ctx.fillStyle = idx === 0 ? "#10b981" : gateColor;
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+        });
+      }
 
       // Midpoint / Direction Arrow Indicator
       // Midpoint grab handle
@@ -886,17 +991,19 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
       ctx.font = "bold 11px 'Plus Jakarta Sans', sans-serif";
       const nameText = negation ? `−1  ${line.name}` : line.name;
       const nameW = ctx.measureText(nameText).width + 14;
+      const nameX = regionGate ? line.points[0].x * width : p1x;
+      const nameY = regionGate ? line.points[0].y * height : p1y;
 
       ctx.fillStyle = "rgba(15, 23, 42, 0.90)";
       ctx.beginPath();
-      ctx.roundRect(p1x + 8, p1y - 24, nameW, 20, 6);
+      ctx.roundRect(nameX + 8, nameY - 24, nameW, 20, 6);
       ctx.fill();
       ctx.strokeStyle = negation ? "rgba(239, 68, 68, 0.7)" : "rgba(245, 158, 11, 0.6)";
       ctx.lineWidth = 1;
       ctx.stroke();
 
       ctx.fillStyle = negation ? "#fca5a5" : "#facc15";
-      ctx.fillText(nameText, p1x + 15, p1y - 10);
+      ctx.fillText(nameText, nameX + 15, nameY - 10);
     });
 
     // 4. Draw polygon currently in progress (if freehand drawing)
@@ -979,8 +1086,10 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
     const lineTol = LINE_HIT_CSS_PX / scale;
     const isSel = (type, id) => selectedEntity?.type === type && selectedEntity?.id === id;
 
-    // Distance (canvas px) from the pointer to a gate's line segment.
+    // Distance (canvas px) from the pointer to a gate: 0 inside a crossing region,
+    // otherwise to its line segment.
     const distToGate = (line) => {
+      if (isRegionGate(line)) return pointInPolygon(x, y, line.points) ? 0 : Infinity;
       const ax = line.p1.x * W, ay = line.p1.y * H;
       const dx = line.p2.x * W - ax, dy = line.p2.y * H - ay;
       const lenSq = dx * dx + dy * dy;
@@ -1001,7 +1110,8 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
     };
     const moveLineDrag = (line) => ({
       type: "line", id: line.id, isCenter: true, startX: x, startY: y,
-      origP1: { ...line.p1 }, origP2: { ...line.p2 }
+      origP1: { ...line.p1 }, origP2: { ...line.p2 },
+      origPoints: isRegionGate(line) ? line.points.map(point => ({ ...point })) : null
     });
 
     // 1. Point handles
@@ -1009,8 +1119,14 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
       const entity = { type: "line", id: line.id };
       const selected = isSel("line", line.id);
       const r = selected ? 13 : 11;
-      considerHandle(line.p1.x * W, line.p1.y * H, r, entity, { type: "line", id: line.id, pointKey: "p1" });
-      considerHandle(line.p2.x * W, line.p2.y * H, r, entity, { type: "line", id: line.id, pointKey: "p2" });
+      if (isRegionGate(line)) {
+        line.points.forEach((pt, i) => {
+          considerHandle(pt.x * W, pt.y * H, selected ? 10 : 8, entity, { type: "gatePoint", id: line.id, pointIndex: i });
+        });
+      } else {
+        considerHandle(line.p1.x * W, line.p1.y * H, r, entity, { type: "line", id: line.id, pointKey: "p1" });
+        considerHandle(line.p2.x * W, line.p2.y * H, r, entity, { type: "line", id: line.id, pointKey: "p2" });
+      }
 
       const gateLength = Math.hypot((line.p2.x - line.p1.x) * W, (line.p2.y - line.p1.y) * H);
       if (gateLength > 0) {
@@ -1023,7 +1139,8 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
         // unselected gate always moves it instead of spinning its direction.
         if (!selected) continue;
         const radius = getGateCoverageRadius(gateLength);
-        const onGateBody = distToGate(line) <= Math.max(lineTol, 8);
+        // (Inside a crossing region the nearest handle simply wins.)
+        const onGateBody = !isRegionGate(line) && distToGate(line) <= Math.max(lineTol, 8);
         for (const [dirX, dirY] of getGateCoverageDirections(line, W, H)) {
           const directionAngle = Math.atan2(dirY, dirX);
           considerHandle(midX + dirX * radius, midY + dirY * radius, 8, entity,
@@ -1132,18 +1249,23 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
           if (drag.isCenter) {
             const dx = x - drag.startX;
             const dy = y - drag.startY;
-            const minX = Math.min(drag.origP1.x, drag.origP2.x);
-            const maxX = Math.max(drag.origP1.x, drag.origP2.x);
-            const minY = Math.min(drag.origP1.y, drag.origP2.y);
-            const maxY = Math.max(drag.origP1.y, drag.origP2.y);
+            const all = [drag.origP1, drag.origP2, ...(drag.origPoints || [])];
+            const minX = Math.min(...all.map(p => p.x));
+            const maxX = Math.max(...all.map(p => p.x));
+            const minY = Math.min(...all.map(p => p.y));
+            const maxY = Math.max(...all.map(p => p.y));
             // Clamp the move as a whole so the gate keeps its shape at the edges.
             const boundedDx = Math.max(-minX, Math.min(1 - maxX, dx));
             const boundedDy = Math.max(-minY, Math.min(1 - maxY, dy));
-            return {
+            const moved = {
               ...line,
               p1: { x: drag.origP1.x + boundedDx, y: drag.origP1.y + boundedDy },
               p2: { x: drag.origP2.x + boundedDx, y: drag.origP2.y + boundedDy }
             };
+            if (drag.origPoints) {
+              moved.points = drag.origPoints.map(p => ({ x: p.x + boundedDx, y: p.y + boundedDy }));
+            }
+            return moved;
           }
           return {
             ...line,
@@ -1152,6 +1274,20 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
               y: clamp01(y + (drag.grabDy || 0))
             }
           };
+        })
+      };
+    }
+    if (drag.type === "gatePoint") {
+      return {
+        ...geometry,
+        countingLines: geometry.countingLines.map(line => {
+          if (line.id !== drag.id) return line;
+          const points = [...line.points];
+          points[drag.pointIndex] = {
+            x: clamp01(x + (drag.grabDx || 0)),
+            y: clamp01(y + (drag.grabDy || 0))
+          };
+          return syncGateAxis({ ...line, points });
         })
       };
     }
@@ -1303,6 +1439,10 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
     if (selectedEntity.type === "line") {
       setCountingLines(prev => prev.map(line => {
         if (line.id !== selectedEntity.id) return line;
+        if (isRegionGate(line)) {
+          const moved = shift([line.p1, line.p2, ...line.points]);
+          return { ...line, p1: moved[0], p2: moved[1], points: moved.slice(2) };
+        }
         const [p1, p2] = shift([line.p1, line.p2]);
         return { ...line, p1, p2 };
       }));
@@ -1381,7 +1521,7 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
       } else {
         const newLine = {
           id: `line_${Date.now()}`,
-          name: `Gate Line ${countingLines.length + 1}`,
+          name: `Gate ${countingLines.length + 1}`,
           direction_mode: "Forward",
           p1: currentLinePoints[0],
           p2: normPoint,
@@ -1394,7 +1534,7 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
           action: "Increment Inbound Count",
           vehicle_classes: enabledClasses
         };
-        setCountingLines(prev => [...prev, newLine]);
+        setCountingLines(prev => [...prev, toRegionGate(newLine)]);
         setCountingRules(prev => [...prev, newRule]);
         setCurrentLinePoints([]);
         setActiveTool("select");
@@ -1505,7 +1645,7 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
 
   const setRegionType = (regionId, type) => {
     setRegions(prev => prev.map(region => region.id === regionId
-      ? { ...region, type, role: type === "exclusion" ? "exclusion" : "entrance" }
+      ? toEightPointZone({ ...region, type, role: type === "exclusion" ? "exclusion" : "entrance" })
       : region));
   };
 
@@ -1542,7 +1682,7 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
       const entity = { type: "line", id: line.id };
       const length = Math.hypot((line.p2.x - line.p1.x) * CANVAS_W, (line.p2.y - line.p1.y) * CANVAS_H);
       if (length < 40) {
-        issues.push({ text: `"${line.name}" is very short, so vehicles can pass beside it.`, entity });
+        issues.push({ text: `"${line.name}" is very narrow, so vehicles can pass beside it.`, entity });
       }
       const midX = (line.p1.x + line.p2.x) / 2;
       const midY = (line.p1.y + line.p2.y) / 2;
@@ -1568,14 +1708,6 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
         !window.confirm(`"${template.title}" replaces the gates and zones currently on the canvas. Continue?`)) return;
     template.apply();
   };
-
-  const VEHICLE_CLASSES = [
-    { key: "car", label: "Car" },
-    { key: "motorcycle", label: "Bike" },
-    { key: "van", label: "Van" },
-    { key: "bus", label: "Bus" },
-    { key: "truck", label: "Truck" }
-  ];
 
   const ui = isLight ? {
     panel: "bg-white border-[#d8e8dc] text-slate-800 shadow-sm",
@@ -1740,7 +1872,7 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
 
             <span className={`mx-1 h-5 w-px ${ui.divider}`} aria-hidden="true" />
 
-            <button type="button" onClick={handleAddGateLine} className={toolBtn} title="Add a counting gate line">
+            <button type="button" onClick={handleAddGateLine} className={toolBtn} title="Add a counting gate (crossing region)">
               <span className="w-2.5 h-2.5 rounded-full bg-amber-500" aria-hidden="true" />
               <Plus className="w-3 h-3 -ml-0.5" aria-hidden="true" />
               Gate
@@ -1985,8 +2117,8 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
                     </div>
                     <p className={`mt-2 text-[11px] leading-relaxed ${ui.subtle}`}>
                       {isNegationGate(selectedLine)
-                        ? "Vehicles crossing the gate inside the red 180° range take one off the count. For any other angle, drag the pink handle on the canvas."
-                        : "Vehicles crossing the gate inside the green 180° range are counted. For any other angle, drag the pink handle on the canvas."}
+                        ? "A vehicle seen anywhere in the red region moving within the red 180° range takes one off the count. Drag the region's 8 handles to fit the lane; for any other angle, drag the pink handle."
+                        : "A vehicle seen anywhere in the region moving within the green 180° range is counted, once it has moved a short way. Parked or waiting vehicles are not. Drag the region's 8 handles to fit the lane; for any other angle, drag the pink handle."}
                     </p>
                   </div>
                 )}
@@ -2018,7 +2150,7 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
                     <p className={`mt-2 text-[11px] leading-relaxed ${ui.subtle}`}>
                       {selectedRegion.type === "exclusion"
                         ? "Movement inside this area is never counted. Use it for guard booths, sidewalks or parked rows."
-                        : "Marks the driving area to watch. Drag inside it to move it, or drag a corner to reshape it."}
+                        : "Marks the driving area to watch. Drag inside it to move it, or drag any of its 8 handles to reshape it."}
                     </p>
                   </div>
                 )}
@@ -2188,7 +2320,7 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
                 <div>
                   <span className={`mb-1.5 block text-xs font-semibold ${ui.subtle}`}>Vehicle types to count</span>
                   <div className="flex flex-wrap gap-1.5" role="group" aria-label="Vehicle types to count">
-                    {VEHICLE_CLASSES.map(({ key, label }) => {
+                    {DETECTABLE_CLASSES.map(({ key, label }) => {
                       const on = enabledClasses.includes(key);
                       return (
                         <button
@@ -2203,6 +2335,9 @@ export default function AIConfigStudioView({ initialCameraId = null, onConfigPub
                       );
                     })}
                   </div>
+                  {enabledClasses.length === 0 && (
+                    <p className="mt-1.5 text-[10px] text-amber-500">No type selected: the camera will count all default types.</p>
+                  )}
                 </div>
               </div>
             )}

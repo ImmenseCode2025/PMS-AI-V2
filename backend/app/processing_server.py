@@ -18,8 +18,10 @@ from sqlalchemy.orm import Session
 from .config import settings
 from .database import SessionLocal
 from .models import AIConfiguration, Camera, VehicleEvent
+from .vehicle_classes import is_legacy_config, parse_enabled_classes
 from .ai_engine.worker_manager import worker_manager
 from .ai_engine.camera_worker import random_event_suffix
+from .ai_engine import refiner_scheduler
 from .services.alert_service import create_alert
 from .services.ticket_service import create_ai_ticket
 from .services.auth_service import decode_media_token, mask_plate, media_token_allows_site
@@ -311,6 +313,9 @@ def _load_camera(camera_id: int):
                 "regions": json.loads(config.regions_json or "[]"),
                 "counting_lines": json.loads(config.counting_lines_json or "[]"),
                 "rules": json.loads(config.counting_rules_json or "[]"),
+                "enabled_classes": parse_enabled_classes(
+                    config.enabled_classes, legacy_config=is_legacy_config(config.model_name)),
+                "confidence_threshold": config.confidence_threshold,
             }
         return camera_data, config_data
     finally:
@@ -377,7 +382,9 @@ async def lifespan(app: FastAPI):
     worker_manager.register_health_listener(handle_camera_health)
     startup = threading.Thread(target=_bootstrap_camera_workers, name="camera-ai-bootstrap", daemon=True)
     startup.start()
+    refiner_scheduler.start()
     yield
+    refiner_scheduler.stop()
     stop_bootstrap.set()
     if startup.is_alive():
         startup.join(timeout=15)
@@ -455,6 +462,8 @@ def update_camera_config(camera_id: int, payload: dict):
         regions=payload.get("regions", []),
         counting_lines=payload.get("counting_lines", []),
         rules=payload.get("rules", []),
+        enabled_classes=payload.get("enabled_classes"),
+        confidence_threshold=payload.get("confidence_threshold"),
     )
     return {"message": "Camera AI configuration updated", "camera_id": camera_id}
 

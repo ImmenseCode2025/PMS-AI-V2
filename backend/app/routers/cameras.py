@@ -16,6 +16,7 @@ from ..models.vehicle_event import VehicleEvent
 from ..schemas import CameraCreate, CameraUpdate, CameraResponse
 from ..services.auth_service import get_current_user, require_role, apply_site_scope, ensure_site_access
 from ..services.audit_service import log_audit_event
+from ..vehicle_classes import count_key
 from ..services.processing_client import get_processing_health, processing_request
 
 router = APIRouter(prefix="/cameras", tags=["Camera Management"])
@@ -76,7 +77,7 @@ def list_cameras(site_id: Optional[int] = Query(None), db: Session = Depends(get
                 continue
             start_utc, end_utc = daily_bounds[camera_id]
             if start_utc <= created_utc < end_utc:
-                normalized_type = (vehicle_type or "other").strip().lower()
+                normalized_type = count_key(vehicle_type or "other")
                 ticket_counts[camera_id][normalized_type] = ticket_counts[camera_id].get(normalized_type, 0) + 1
 
     for c in cameras:

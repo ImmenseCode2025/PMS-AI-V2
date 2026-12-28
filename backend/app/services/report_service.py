@@ -8,6 +8,7 @@ from sqlalchemy import func
 from ..models.vehicle_event import VehicleEvent
 from ..models.site import Site
 from ..models.camera import Camera
+from ..vehicle_classes import count_key, empty_counts
 from .auth_service import mask_plate
 
 KARACHI_UTC_OFFSET = timedelta(hours=5)
@@ -51,9 +52,9 @@ def get_vehicle_analytics(
         direction_counts[d] = direction_counts.get(d, 0) + 1
 
     # Vehicle class breakdown
-    class_counts = {"car": 0, "motorcycle": 0, "bus": 0, "truck": 0, "van": 0}
+    class_counts = empty_counts()
     for e in events:
-        c = (e.vehicle_class or "car").lower()
+        c = count_key(e.vehicle_class or "car")
         class_counts[c] = class_counts.get(c, 0) + 1
 
     # Hourly distribution (0-23 hours)

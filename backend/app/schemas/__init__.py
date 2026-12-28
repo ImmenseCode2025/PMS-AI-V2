@@ -2,6 +2,8 @@ from typing import Optional, List, Dict, Any, Literal
 from datetime import datetime
 from pydantic import BaseModel, Field
 
+from ..vehicle_classes import DEFAULT_ENABLED_CLASSES_CSV
+
 # Auth & User Schemas
 class LoginRequest(BaseModel):
     username: str
@@ -143,7 +145,7 @@ class AIConfigCreate(BaseModel):
     iou_threshold: float = 0.50
     tracking_max_age: int = 30
     deduplication_seconds: float = 3.0
-    enabled_classes: str = "car,motorcycle,bus,truck,van"
+    enabled_classes: str = DEFAULT_ENABLED_CLASSES_CSV
     regions_json: str = "[]"
     counting_lines_json: str = "[]"
     counting_rules_json: str = "[]"
@@ -161,6 +163,7 @@ class AIConfigResponse(BaseModel):
     iou_threshold: float
     tracking_max_age: int
     deduplication_seconds: float
+    model_name: Optional[str] = None
     enabled_classes: str
     regions_json: str
     counting_lines_json: str
@@ -191,6 +194,9 @@ class EventResponse(BaseModel):
     ticket_id: Optional[int] = None
     class Config:
         from_attributes = True
+
+class VehicleTypeCorrection(BaseModel):
+    vehicle_type: str  # canonical class key, e.g. "rickshaw"
 
 class EventReviewUpdate(BaseModel):
     review_status: str # Reviewed, Incorrect Classification, Requires Investigation

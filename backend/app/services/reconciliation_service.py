@@ -1,7 +1,7 @@
 import logging
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Dict, Iterable, List, Optional
 
 from sqlalchemy.orm import Session
@@ -40,6 +40,8 @@ def run_ticket_reconciliation(
     site_id: Optional[int] = None,
     persist: bool = True,
     site_ids: Optional[Iterable[int]] = None,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
 ) -> Dict:
     """
     Reconciles AI VehicleEvents with ParkingTickets.
@@ -51,6 +53,11 @@ def run_ticket_reconciliation(
     persist=False computes the same result without writing anything (used by the GET summary).
     site_ids, when given, restricts reconciliation to those sites (site-scoped callers, A.8.3);
     None means no restriction beyond site_id.
+    start/end (naive UTC, end exclusive), when given, limit the check to tickets whose
+    entry_time falls in that window. Tickets and events are read with MATCH_WINDOW of
+    margin on each side so that pairs crossing an edge still match; only what lies
+    inside the window is counted, reported or written. Without them every ticket
+    ever recorded is read, which takes minutes on a large database.
     """
     scope = None if site_ids is None else (list(site_ids) or [-1])
     ticket_query = db.query(ParkingTicket).filter(ParkingTicket.ticket_status != "Cancelled")
@@ -58,6 +65,10 @@ def run_ticket_reconciliation(
         ticket_query = ticket_query.filter(ParkingTicket.site_id == site_id)
     if scope is not None:
         ticket_query = ticket_query.filter(ParkingTicket.site_id.in_(scope))
+    if start is not None:
+        ticket_query = ticket_query.filter(ParkingTicket.entry_time >= start - MATCH_WINDOW)
+    if end is not None:
+        ticket_query = ticket_query.filter(ParkingTicket.entry_time < end + MATCH_WINDOW)
     tickets: List[ParkingTicket] = ticket_query.order_by(ParkingTicket.entry_time.asc()).all()
 
     # Events are by far the larger table: read only the columns matching needs, as plain
@@ -71,6 +82,10 @@ def run_ticket_reconciliation(
         event_query = event_query.filter(VehicleEvent.site_id == site_id)
     if scope is not None:
         event_query = event_query.filter(VehicleEvent.site_id.in_(scope))
+    if start is not None:
+        event_query = event_query.filter(VehicleEvent.timestamp >= start - MATCH_WINDOW)
+    if end is not None:
+        event_query = event_query.filter(VehicleEvent.timestamp < end + MATCH_WINDOW)
     events = event_query.all()
 
     ticket_ids = {t.id for t in tickets}
@@ -141,6 +156,16 @@ def run_ticket_reconciliation(
         else:
             orphan_events.append(evt)
 
+    def in_window(moment) -> bool:
+        if start is None and end is None:
+            return True
+        if moment is None:
+            return False
+        return (start is None or moment >= start) and (end is None or moment < end)
+
+    # Margin tickets helped matching above; only tickets inside the window are reported.
+    tickets = [t for t in tickets if in_window(t.entry_time)]
+
     stats = {
         "total_tickets": len(tickets),
         "matched": 0,
@@ -180,6 +205,8 @@ def run_ticket_reconciliation(
                 ticket.match_confidence = 0.20
                 ticket.discrepancy_type = "ticket_without_event"
 
+    # Events read only as margin (just outside the window) are not reported.
+    orphan_events = [evt for evt in orphan_events if in_window(evt.timestamp)]
     for evt in orphan_events:
         stats["unmatched"] += 1
         add_discrepancy({
